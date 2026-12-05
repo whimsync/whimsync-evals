@@ -69,7 +69,21 @@ A scoring **unit** is one gold page (`p001`) or one range (its id).
 ```
 
 - **`expected_route`**: `vlm_required`, `native_acceptable` or `either_acceptable`.
-- **`expected_classifier_reasons`**: only the classifier's own names, which are validated: `scanned`, `garbled`, `no-text`, `sparse-text`, `vector-table`, `embedded-images`, `empty`.
+- **`expected_classifier_reasons`**: only the classifier's own names, which are validated. The engine is the balanced tier's default text engine for that reason (whimsync `parsing/router.py`; a page with several reasons takes the most expensive one):
+
+  | Reason | Default engine | Meaning |
+  |---|---|---|
+  | `empty` | none | Nothing to parse |
+  | `garbled` | LlamaParse | Text layer is unreliable |
+  | `scanned` | LlamaParse | The page is one image |
+  | `no-text` | LlamaParse | Tiled scans or outlined text |
+  | `sparse-text` | LlamaParse | Little text, lots of imagery |
+  | `sparse-vector` | LlamaParse | Little text, mostly vector drawings |
+  | `sparse-raster` | PyMuPDF | Little text, mostly raster images |
+  | `vector-graphic` | LlamaParse | Charts or diagrams drawn as vectors |
+  | `dense-vector-table` | LlamaParse | Large ruled table |
+  | `vector-table` | PyMuPDF | Ruled table that native extraction handles |
+  | `embedded-images` | PyMuPDF | Photos, screenshots, figures (enriched separately) |
 - **`tags`**: free-form human labels (`chinese`, `financial_table`, `footer`, …) that the classifier doesn't know. Failures are grouped by them.
 - **`required_phrases`**: key text that must appear, such as a footer or signature line.
 
@@ -149,12 +163,29 @@ From these it reports:
 - `reason_agreement`: share of pages where the classifier's reasons match `expected_classifier_reasons`;
 - failures grouped by classifier reason and by tag.
 
+### Pipeline stages (`stages.py`)
+
+Each (case, tier) is also broken down along whimsync's own pipeline, so a regression can be pinned to the step that caused it and the steps can be tested and fixed in order. Everything comes from `trace.json` and `result.json`'s `strategy_metadata`; a step the artifacts don't cover (an older extractor, or balanced-only steps on the max tier) reads as not measured.
+
+| Step | What is measured | Headline metric |
+|---|---|---|
+| 1. Per-page complexity | Classifier reasons vs labelled reasons: per-reason precision/recall/F1, confusions (expected → got), and the signals (coverage, text length) of every misclassified page | `classifier_exact_match` |
+| 2. Routing plan | The engine whimsync's planner picks from the reasons (`router.py` policy plus `PARSE_ROUTE_POLICY`), scored against the page's route label before any lane changes it | `plan_accuracy` |
+| 3. Figure extraction | Figures found, sent, described, deduplicated, filtered, cached (whimsync's figure counters) | |
+| 4. Lanes & cost guards | Planned engine vs the lane each page ended in, with the cause of every change (cost guard, LlamaParse unavailable/failed, short-output re-route, safety net) | `lane_kept_plan` |
+| 5. Digital lane | Native pages, short-output re-routes, quality of native pages | |
+| 6. Paid lanes | LlamaParse and VLM pages, cached and failed pages, quality per lane | |
+| 7. Fallbacks | VLM second pass, digital safety net, cost-guard degradations | `fallback_page_ratio` |
+| 8. Merge & links | Reading order, heading sequence, Markdown validity, empty output, links | |
+
+Steps 2 and 4 need labelled pages (`expected_route`); step 1 needs `expected_classifier_reasons`. Re-score older runs (`rescore <run>`) to add stages to them.
+
 ### Operational and performance
 
 Each (case, tier) records:
 - status, `duration_seconds` (in-container parse time) and `wall_seconds`;
 - seconds per page, VLM page ratio, VLM calls, failures and retries;
-- tokens, and cost from `pricing.json` (null for unpriced models);
+- usage: Gemini tokens per model (from each VLM call), LlamaParse pages per tier, and judge tokens. Cost is applied from `extractor/pricing.toml` when results are read, split into Gemini, LlamaParse and judge (judge cost is an evaluation cost, not extraction cost);
 - output size.
 
 `--perf-repeats N` runs each small (`pages`-mode) case N more times per tier, unscored and unjudged, and reports median, fastest and slowest duration. Large cases run once.
@@ -220,4 +251,4 @@ The UI's unit view puts the source page images, the gold, and every candidate co
 - **Per-page timing for native pages isn't available.** Digital extraction is one pass over the whole document (`native_extraction_ms` in the trace). Only VLM pages get a per-page `duration_ms`.
 - **The trace depends on the strategies' current call pattern.** If a strategy stops calling `inject_links_inline` as its last per-page step, `pages/NNN.md` will be wrong. `tests/test_eval_cli.py` in whimsync would catch that.
 - **The judge varies.** Even at temperature 0 it isn't perfectly deterministic. Treat a judge delta under about 0.3 as noise unless it repeats.
-- **Cost needs prices.** Cost is null until `pricing.json` has rates for the model; token counts are always recorded.
+- **Cost needs prices.** A model or LlamaParse tier with no rate in `extractor/pricing.toml` (or `EVAL_PRICING_FILE`) shows as "price missing" and its totals stay empty; usage is always recorded. Editing prices updates every run without rescoring.

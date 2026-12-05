@@ -19,7 +19,7 @@ import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import CLAIMS_RESULTS_DIR, RUNS_DIR
+from . import CLAIMS_RESULTS_DIR, RUNS_DIR, costs, stages
 from .config import read_json, write_json
 
 CLAIMS_PREFIX = "claims:"
@@ -170,7 +170,7 @@ def summary(run_id: str) -> dict:
             "draft_gold": False,
         }
     run = read_json(results)
-    summ = read_json(results.parent / "summary.json", {}) or {}
+    summ = costs.load_summary(results.parent)
     return {
         "id": run_id,
         "kind": "extractor",
@@ -186,6 +186,14 @@ def summary(run_id: str) -> dict:
         "tiers": run["config"]["tiers"],
         "cases": len(run["config"]["cases"]),
         "headline": {t: {k: s["metrics"].get(k) for k in HEADLINE} for t, s in summ.items()},
+        "strip": {t: stages.strip(s.get("stages") or {}) for t, s in summ.items()},
+        "cost": {
+            t: {
+                k: (s.get("cost") or {}).get(k)
+                for k in ("extraction_usd", "usd_per_page", "judge_usd", "missing_prices")
+            }
+            for t, s in summ.items()
+        },
         "comments": len(c),
         "draft_gold": any(
             v.get("gold_status") != "verified"

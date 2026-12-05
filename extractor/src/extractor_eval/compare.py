@@ -10,8 +10,8 @@ and gold hashes): a score change should be explainable by one of them.
 Claims runs compare one column per run using their embedded metric catalog.
 """
 
+from . import costs, stages, store
 from . import metrics as catalog
-from . import store
 from .config import read_json
 
 UNIT_METRICS = (
@@ -52,7 +52,7 @@ def _extractor_columns(run_ids: list[str], tiers: list[str] | None, scope: str) 
     for run_id in run_ids:
         run_dir = store.run_dir(run_id)
         run = read_json(run_dir / "run.json")
-        summary = read_json(run_dir / "summary.json", {}) or {}
+        summary = costs.load_summary(run_dir)
         name = store.meta(run_id)["name"]
         for tier, tier_summary in summary.items():
             if tiers and tier not in tiers:
@@ -75,6 +75,8 @@ def _extractor_columns(run_ids: list[str], tiers: list[str] | None, scope: str) 
                     "tier": tier,
                     "label": f"{name} · {tier}",
                     "metrics": values,
+                    "strip": stages.strip(tier_summary.get("stages") or {}),
+                    "cases": sorted({s["case"] for s in scores}),
                     "units": {
                         f"{s['case']}/{u['id']}": {k: u["metrics"].get(k) for k in UNIT_METRICS}
                         | {"case": s["case"], "unit": u["id"], "gold_status": s["gold_status"]}
@@ -136,7 +138,9 @@ def compare(run_ids: list[str], tiers: list[str] | None = None, scope: str = "al
     return {
         "kind": "extractor",
         "scope": scope,
-        "columns": [{k: c[k] for k in ("run", "name", "tier", "label")} for c in columns],
+        "columns": [
+            {k: c[k] for k in ("run", "name", "tier", "label", "strip", "cases")} for c in columns
+        ],
         "rows": rows,
         "units": units,
         "unit_metrics": list(UNIT_METRICS),

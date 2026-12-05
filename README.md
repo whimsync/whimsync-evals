@@ -59,7 +59,7 @@ The evaluator then scores each **unit** (a gold page, or a quality range of page
 | Links | Exact `[anchor](url)` precision/recall and URL recall against `expected/links.json`. Never judged by an LLM. |
 | Gemini judge | Page image(s), gold and candidate go to a fixed rubric with a strict JSON schema, which scores text, reading order, tables and visuals (1–5) and lists critical errors. Each request and response is saved. |
 | Routing | `vlm_required` pages parsed natively (**false native**, critical) and `native_acceptable` pages sent to the VLM (**false VLM**, cost). Results are grouped by classifier reason and tag. |
-| Operational | Status, parse seconds, VLM page ratio, VLM failures, retries, tokens and cost (`pricing.json`), plus perf median/min/max |
+| Operational | Status, parse seconds, VLM and LlamaParse page ratios, VLM failures, retries, tokens, and cost by engine (Gemini per model, LlamaParse per page, judge) from `extractor/pricing.toml`, plus perf median/min/max |
 
 ### Dataset
 
@@ -105,7 +105,7 @@ Quality is reported over **all** units and over **verified-gold** units separate
 | Start a run | New run in the sidebar (pick documents and versions, tiers, judge, name; image, model and groups under More settings) | `run --case … --tiers … --label … --group …` |
 | Resume or rescore a run | Run page → Resume / Rescore | `run --resume <run>`, `rescore <run>` |
 | Follow or cancel work | Jobs | `jobs list`, `jobs log <id>`, `jobs cancel <id>` |
-| Compare runs or tiers (dashboard: verdict, improvements, regressions, what changed) | Run → Compare with previous, or Runs → tick runs → Compare | `compare <runA> <runB> [--tier max] [--scope verified]` |
+| Compare runs or tiers (dashboard: verdict, pipeline step by step, what moved, by document, what changed) | Run → Compare with previous, or Runs → tick runs → Compare | `compare <runA> <runB> [--tier max] [--scope verified]` |
 | Rename, group, comment, delete | Runs list and run pages | `runs rename`, `runs group --add/--remove`, `runs group-rename`, `runs comment --case --unit --tier`, `runs delete` |
 
 **Typical loop with your own documents:**
