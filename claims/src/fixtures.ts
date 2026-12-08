@@ -5,10 +5,13 @@
  */
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { CLAIM_KINDS, ProposedMutationSchema } from "@whimsync/core";
 import type { BenchEpisode } from "./metrics";
 
-export const CLAIM_KINDS = ["fact", "preference", "decision", "goal", "other"] as const;
-export const MUTATION_ACTIONS = ["update", "delete", "noop"] as const;
+// Taken from whimsync core, so fixtures can only expect what the extractor
+// (and the claim_kind Postgres enum) can actually produce
+export { CLAIM_KINDS };
+export const MUTATION_ACTIONS = ProposedMutationSchema.shape.action.options;
 
 const isString = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0;
 const isArray = Array.isArray;
@@ -30,6 +33,8 @@ export function validateEpisode(raw: unknown): string[] {
   candidates.forEach((c, i) => {
     if (!isString(c?.id) || !isString(c?.content) || !isString(c?.kind)) {
       errors.push(`candidateClaims[${i}] needs id, content and kind`);
+    } else if (!(CLAIM_KINDS as readonly string[]).includes(c.kind)) {
+      errors.push(`candidateClaims[${i}].kind must be one of ${CLAIM_KINDS.join("|")}`);
     } else if (candidateIds.has(c.id)) {
       errors.push(`candidateClaims[${i}] duplicates id ${c.id}`);
     } else {

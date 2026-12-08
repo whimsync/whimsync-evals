@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { CognitiveExtractionResult } from "@whimsync/core";
+import { type CognitiveExtractionResult, CognitiveExtractionResultSchema } from "@whimsync/core";
 import {
   type BenchEpisode,
   cosine,
@@ -31,8 +31,9 @@ const episode: BenchEpisode = {
   },
 };
 
+/** Built through core's runtime schema, so test data cannot drift from the extractor contract. */
 function result(overrides: Partial<CognitiveExtractionResult> = {}): CognitiveExtractionResult {
-  return {
+  return CognitiveExtractionResultSchema.parse({
     claims: [
       {
         tempId: "c1",
@@ -40,6 +41,7 @@ function result(overrides: Partial<CognitiveExtractionResult> = {}): CognitiveEx
         kind: "fact",
         confidence: 1,
         categories: [],
+        occurredAt: null,
       },
       {
         tempId: "c2",
@@ -47,6 +49,7 @@ function result(overrides: Partial<CognitiveExtractionResult> = {}): CognitiveEx
         kind: "fact",
         confidence: 1,
         categories: [],
+        occurredAt: null,
       },
       {
         tempId: "c3",
@@ -54,6 +57,7 @@ function result(overrides: Partial<CognitiveExtractionResult> = {}): CognitiveEx
         kind: "fact",
         confidence: 1,
         categories: [],
+        occurredAt: null,
       },
     ],
     memoryRelationships: [],
@@ -62,8 +66,8 @@ function result(overrides: Partial<CognitiveExtractionResult> = {}): CognitiveEx
         subject: "user",
         predicate: "moved_to",
         object: "Berlin, Germany",
-        scope: "personal",
-        rationale: "",
+        context: "personal",
+        reason: "",
         sourceTempId: "c1",
       },
     ],
@@ -80,7 +84,7 @@ function result(overrides: Partial<CognitiveExtractionResult> = {}): CognitiveEx
       { claimTempId: "c2", excerpt: "I love tea." },
     ],
     ...overrides,
-  };
+  });
 }
 
 describe("bench metrics", () => {

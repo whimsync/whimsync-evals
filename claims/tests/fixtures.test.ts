@@ -2,7 +2,13 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadAllEpisodes, selectEpisodes, validateEpisode } from "../src/fixtures";
+import {
+  CLAIM_KINDS,
+  loadAllEpisodes,
+  MUTATION_ACTIONS,
+  selectEpisodes,
+  validateEpisode,
+} from "../src/fixtures";
 
 const FIXTURES = join(import.meta.dir, "..", "fixtures", "episodes");
 const CANDIDATE = "11111111-1111-4111-8111-000000000001";
@@ -27,6 +33,19 @@ describe("fixtures", () => {
 
   test("a valid episode has no errors", () => {
     expect(validateEpisode(valid)).toEqual([]);
+  });
+
+  test("kinds and actions come from whimsync core", () => {
+    expect([...CLAIM_KINDS]).toEqual(["fact", "preference", "decision", "goal"]);
+    expect([...MUTATION_ACTIONS]).toEqual(["update", "delete", "noop"]);
+  });
+
+  test("rejects candidate claims with a kind core does not know", () => {
+    const bad = {
+      ...valid,
+      candidateClaims: [{ id: CANDIDATE, content: "User lives in Pune.", kind: "other" }],
+    };
+    expect(validateEpisode(bad).join("\n")).toContain("candidateClaims[0].kind");
   });
 
   test("catches bad kinds, actions and dangling mutation targets", () => {

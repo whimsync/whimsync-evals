@@ -127,7 +127,7 @@ LLM_MODEL=gemini-3.5-flash bun run claims -- --runs 3 --rpm 12 --label flash
 bun run eval -- compare claims:<A> claims:<B>     # or select both in the UI
 ```
 
-The suite calls whimsync's `executeStructuredExtraction` directly (it needs the sibling `../whimsync` checkout). Metrics: claim P/R/F1 (embedding-matched), kind accuracy, entity triples, mutation accuracy, evidence validity, referential integrity, noise clean rate and latency, each as mean ± std over `--runs`.
+The suite calls whimsync's `executeStructuredExtraction` directly (it needs the sibling `../whimsync` checkout). It also takes its contract from whimsync core (`@whimsync/core`) instead of copying it: claim kinds (`CLAIM_KINDS`, which mirror the `claim_kind` Postgres enum), mutation actions and the candidate-claim type. A fixture that expects something the extractor cannot produce fails on load, and `bun run typecheck` fails when the core contract changes. Metrics: claim P/R/F1 (embedding-matched), kind accuracy, entity triples, mutation accuracy, evidence validity, referential integrity, noise clean rate and latency, each as mean ± std over `--runs`.
 
 An LLM judge (`claims/src/judge.ts`) also labels every predicted claim as `matches`, `compound`, `partial`, `valid_extra`, `noise` or `unsupported`, and every predicted entity triple as `matches`, `valid_extra` or `invalid`. It reports judge claim precision and recall, compound, noise and unsupported claim rates, valid extras, and judge entity precision, next to the embedding metrics. Skip it with `--no-judge`; override the model with `--judge-model` and pacing with `--judge-rpm`.
 
