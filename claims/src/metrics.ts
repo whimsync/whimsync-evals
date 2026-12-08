@@ -1,10 +1,15 @@
-import type { CognitiveExtractionResult } from "@whimsync/core";
+import type {
+  CandidateClaim,
+  ClaimKind,
+  CognitiveExtractionResult,
+  ProposedMutation,
+} from "@whimsync/core";
 
-export type MutationAction = "update" | "delete" | "noop";
+export type MutationAction = ProposedMutation["action"];
 
 export interface ExpectedClaim {
   content: string;
-  kind: string;
+  kind: ClaimKind;
 }
 
 export interface ExpectedEntity {
@@ -22,7 +27,8 @@ export interface BenchEpisode {
   id: string;
   tags: string[];
   rawText: string;
-  candidateClaims: { id: string; content: string; kind: string }[];
+  // `recordedAt` is fixed by the runner (CANDIDATE_RECORDED_AT)
+  candidateClaims: Omit<CandidateClaim, "recordedAt">[];
   expected: {
     claims: ExpectedClaim[];
     /** Omitted = entity extraction is not scored for this case. */
