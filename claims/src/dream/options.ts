@@ -96,7 +96,7 @@ export const OPTION_FIELDS: OptionField[] = [
     label: "Jev provider",
     type: "enum",
     options: JEV_PROVIDERS,
-    help: "cloudflare needs CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN; aiml needs AIML_API_KEY.",
+    help: "cloudflare needs CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN; aiml needs AIML_API_KEY; typesafe (TypeSafe direct) needs TYPESAFE_API_KEY.",
     when: { path: "filter.strategy", in: ["jev"] },
   },
   {

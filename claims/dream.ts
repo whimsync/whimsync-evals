@@ -164,6 +164,7 @@ function missingEnv(variants: Variant[], judge: boolean): string[] {
   for (const v of variants) {
     if (v.config.filter.strategy === "jev") {
       if (v.config.filter.jevProvider === "aiml") need.add("AIML_API_KEY");
+      else if (v.config.filter.jevProvider === "typesafe") need.add("TYPESAFE_API_KEY");
       else {
         need.add("CLOUDFLARE_ACCOUNT_ID");
         need.add("CLOUDFLARE_API_TOKEN");
