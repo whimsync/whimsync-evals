@@ -1,26 +1,18 @@
 "use strict";
 
 /* Dreaming benchmark (claims/dream.ts): run form generated from the CLI's own
- * option description, grouped run list, and per-run / per-session detail.
+ * option description, pipeline diagram (vendored mermaid), grouped run list,
+ * per-run / per-session detail and the editable model prices.
  * Uses the shared helpers from app.js and manage.js (h, mount, get, api, ...). */
 
 const DREAM_STEPS = ["4a filter", "4b context", "4c retrieval", "4d consolidation"];
-const DREAM_STEP_TITLES = {
-  "4a filter": "Step 4a · Noise filter",
-  "4b context": "Step 4b · Context prep",
-  "4c retrieval": "Step 4c · Prior-claim retrieval",
-  "4d consolidation": "Step 4d · Consolidation",
-};
 const DREAM_HEADLINE = [
   ["claim_f1", "Claim F1"],
   ["mutation_accuracy", "Mutations"],
   ["filter_signal_recall", "Signal kept"],
   ["filter_noise_drop_rate", "Noise dropped"],
-  ["chunks_to_llm_rate", "To LLM"],
   ["retrieval_target_recall", "Target recall"],
   ["llm_calls_per_session", "LLM calls"],
-  ["cost_usd_per_1k_sessions", "$ / 1k"],
-  ["latency_p50_ms", "p50"],
 ];
 
 const dreamGetPath = (obj, path) => path.split(".").reduce((o, k) => (o == null ? o : o[k]), obj);
@@ -28,10 +20,16 @@ const dreamGetPath = (obj, path) => path.split(".").reduce((o, k) => (o == null 
 /** Formats a dreaming metric by key (catalog units are coarse: ratio/count/ms). */
 function fmtDream(key, v) {
   if (v == null || Number.isNaN(v)) return "–";
-  if (key.startsWith("cost_")) return "$" + v.toFixed(v < 1 ? 4 : 2);
+  if (key.startsWith("cost_") || key.endsWith("_usd")) return fmtUsd(v);
   if (key.endsWith("_ms")) return Math.round(v) + "ms";
   if (key.endsWith("_per_session")) return v.toFixed(v < 10 ? 2 : 0);
   return pct(v);
+}
+
+function fmtUsd(v) {
+  if (v == null || Number.isNaN(v)) return "–";
+  if (v === 0) return "$0";
+  return "$" + (v < 0.01 ? v.toPrecision(2) : v < 1 ? v.toFixed(4) : v.toFixed(2));
 }
 
 /** The value the CLI form would send for a field, as text for an input. */
@@ -44,6 +42,415 @@ function parseFieldValue(field, raw) {
     return Number.isNaN(n) ? raw : n;
   }
   return raw;
+}
+
+function deepMerge(base, over) {
+  const out = structuredClone(base || {});
+  for (const [k, v] of Object.entries(over || {})) {
+    out[k] = v && typeof v === "object" && !Array.isArray(v) ? deepMerge(out[k], v) : v;
+  }
+  return out;
+}
+
+// ---------- pipeline diagram ----------
+
+const FILTER_NAMES = { none: "None", jev: "Jev", llm: "LLM" };
+const WINDOW_NAMES = {
+  curr: "chunk only",
+  prev_curr: "prev + chunk",
+  prev_curr_next: "prev + chunk + next",
+};
+const RETRIEVAL_NAMES = {
+  none: "None",
+  vector: "Vector",
+  bm25: "BM25",
+  hybrid: "Hybrid",
+  hybrid_recent: "Hybrid + recent",
+};
+
+const mmText = (s) =>
+  String(s).replace(/["<>#]/g, (c) => ({ '"': "'", "<": "‹", ">": "›", "#": "♯" })[c]);
+
+/** [main choice, details] per step for one configuration. */
+function stepLabels(c) {
+  const f = c.filter || {};
+  const x = c.context || {};
+  const r = c.retrieval || {};
+  const d = c.consolidation || {};
+  const filterDetail =
+    f.strategy === "none"
+      ? "every chunk passes"
+      : `${f.strategy === "jev" ? f.jevProvider || "jev" : f.llmModel || "llm"} · keep ≥ ${f.threshold} · ${WINDOW_NAMES[f.window] || f.window}`;
+  return {
+    filter: [FILTER_NAMES[f.strategy] || f.strategy, filterDetail],
+    context: [
+      `topic ${x.includeTopic ? "on" : "off"} · prev chunk ${x.attachPrevChunk ? "on" : "off"}`,
+      x.maxGroupTokens ? `≤ ${x.maxGroupTokens} tokens / unit` : "",
+    ],
+    retrieval: [
+      RETRIEVAL_NAMES[r.strategy] || r.strategy,
+      r.strategy === "none"
+        ? "no prior claims shown"
+        : `top ${r.topK}${r.strategy === "hybrid_recent" ? ` + ${r.recentK} recent` : ""}`,
+    ],
+    consolidation: [
+      d.model || "?",
+      `${d.grouping === "per_chunk" ? "one call per chunk" : "batched"} · ${d.promptVariant || "default"} prompt`,
+    ],
+  };
+}
+
+/** Mermaid flowchart of Stage 4 for one config, or the alternatives of several. */
+function pipelineMermaid(configs) {
+  const list = (Array.isArray(configs) ? configs : [configs]).filter(Boolean);
+  const labels = list.map(stepLabels);
+  const node = (step, title) => {
+    const uniq = (i) => [...new Set(labels.map((l) => l[step][i]).filter(Boolean))];
+    const main = uniq(0);
+    const detail = uniq(1);
+    const lines = [`<b>${title}</b>`, main.map(mmText).join(" | ") || "–"];
+    if (detail.length === 1) lines.push(...detail[0].split(" · ").map(mmText));
+    else if (detail.length > 1) lines.push(`${detail.length} variants`);
+    return `"${lines.join("<br/>")}"`;
+  };
+  const filters = new Set(list.map((c) => c.filter?.strategy));
+  const dropped = [...filters].some((s) => s && s !== "none");
+  return [
+    "flowchart LR",
+    `  C["<b>Chunks</b><br/>from each session"] --> F[${node("filter", "4a Filter")}]`,
+    `  F -- ${dropped ? "kept" : "all"} --> X[${node("context", "4b Context")}]`,
+    `  X --> R[${node("retrieval", "4c Retrieval")}]`,
+    `  R --> D[${node("consolidation", "4d Consolidation")}]`,
+    `  D --> M[("memory claims")]`,
+    dropped ? `  F -. dropped .-> N["dropped as noise"]` : null,
+    "  classDef emph stroke-width:2.5px",
+    "  class F,R emph",
+    dropped ? "  classDef gone stroke-dasharray:4 3" : null,
+    dropped ? "  class N gone" : null,
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+let mermaidLoad = null;
+function loadMermaid() {
+  mermaidLoad ||= new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = "/static/vendor/mermaid.min.js";
+    s.onload = () => resolve(window.mermaid);
+    s.onerror = () => reject(new Error("Could not load the diagram library"));
+    document.head.append(s);
+  });
+  return mermaidLoad;
+}
+
+const isDark = () =>
+  document.documentElement.dataset.theme
+    ? document.documentElement.dataset.theme === "dark"
+    : matchMedia("(prefers-color-scheme: dark)").matches;
+
+let mermaidSeq = 0;
+async function renderMermaid(host, code) {
+  host.dataset.code = code;
+  try {
+    const mermaid = await loadMermaid();
+    const css = getComputedStyle(document.documentElement);
+    const v = (name) => css.getPropertyValue(name).trim();
+    mermaid.initialize({
+      startOnLoad: false,
+      securityLevel: "strict",
+      theme: "base",
+      fontFamily: v("--sans"),
+      themeVariables: {
+        darkMode: isDark(),
+        background: v("--surface"),
+        primaryColor: v("--surface-2"),
+        primaryTextColor: v("--text"),
+        primaryBorderColor: v("--border-strong"),
+        lineColor: v("--muted"),
+        textColor: v("--text"),
+        edgeLabelBackground: v("--surface"),
+        fontSize: "15px",
+      },
+      flowchart: {
+        curve: "basis",
+        padding: 12,
+        nodeSpacing: 30,
+        rankSpacing: 40,
+        htmlLabels: true,
+      },
+    });
+    const emph = `classDef emph stroke:${v("--accent")},fill:${v("--accent-soft")},stroke-width:2.5px`;
+    const { svg } = await mermaid.render(
+      `mmd-${++mermaidSeq}`,
+      code.replace("classDef emph stroke-width:2.5px", emph),
+    );
+    if (host.dataset.code !== code) return; // a newer diagram replaced this one
+    host.innerHTML = svg;
+  } catch (e) {
+    host.replaceChildren(
+      h("pre", { class: "md-raw small" }, code),
+      h("p", { class: "warn-text small" }, e.message),
+    );
+  }
+}
+
+// Re-colour diagrams when the theme flips.
+document.getElementById("theme-toggle")?.addEventListener("click", () =>
+  setTimeout(() => {
+    for (const el of document.querySelectorAll(".mermaid-host[data-code]"))
+      renderMermaid(el, el.dataset.code);
+  }),
+);
+
+/** A card with a live diagram; returns {el, update(configs)}. */
+function pipelineCard(title, hint) {
+  const host = h("div", { class: "mermaid-host", role: "img", "aria-label": "Pipeline diagram" });
+  let code = "";
+  const el = h(
+    "section",
+    { class: "card pad pipeline-card" },
+    h(
+      "div",
+      { class: "section-head" },
+      h("h2", {}, title),
+      h(
+        "div",
+        { class: "page-actions" },
+        hint ? h("span", { class: "muted small" }, hint) : null,
+        h(
+          "button",
+          {
+            class: "ghost small",
+            title: "Copy the diagram's mermaid source",
+            onclick: () => attempt(() => navigator.clipboard.writeText(code), "Mermaid copied"),
+          },
+          "Copy mermaid",
+        ),
+      ),
+    ),
+    host,
+  );
+  return {
+    el,
+    update(configs) {
+      const next = pipelineMermaid(configs);
+      if (next === code) return;
+      code = next;
+      renderMermaid(host, code);
+    },
+  };
+}
+
+// ---------- prices ----------
+
+let PRICING = null;
+async function loadPricing(refresh) {
+  if (!PRICING || refresh) PRICING = await get("/api/pricing");
+  return PRICING;
+}
+
+function rateFor(model, pricing) {
+  if (!model || !pricing) return null;
+  const table = { ...pricing.sections.gemini, ...pricing.sections.jev };
+  const bare = model.replace(/^models\//, "").replace(/^typesafe\//, "");
+  for (const c of [model, bare, `typesafe/${bare}`, `models/${bare}`])
+    if (table[c]) return table[c];
+  return null;
+}
+
+/** Editable [gemini]/[jev] price table; costs everywhere are priced from it on read. */
+function pricesPanel() {
+  const body = h("div", {}, h("p", { class: "muted small" }, "Loading prices…"));
+  let rows = [];
+  let data = null;
+
+  const draw = () => {
+    const known = new Set(rows.map((r) => r.model));
+    const addRow = (section, model) => {
+      rows.push({ section, model: model || "", input: 0, output: 0, fresh: true });
+      draw();
+      body.querySelector("tr.fresh input[data-k=model]")?.focus();
+    };
+    const num = (r, key) =>
+      h("input", {
+        type: "number",
+        min: 0,
+        step: "any",
+        value: r[key],
+        "aria-label": `${r.model || "new model"} ${key} price`,
+        oninput: (e) => (r[key] = e.target.value === "" ? null : Number(e.target.value)),
+      });
+    const missing = (data.missing || []).filter((m) => !known.has(m));
+    mount(
+      body,
+      missing.length
+        ? h(
+            "div",
+            { class: "notice warn price-missing" },
+            h("b", {}, "Used in runs but not priced: "),
+            "their cost shows as – until you add a price. ",
+            missing.map((m) =>
+              h(
+                "button",
+                { class: "small", onclick: () => addRow(/jev/i.test(m) ? "jev" : "gemini", m) },
+                `+ ${m}`,
+              ),
+            ),
+          )
+        : null,
+      h(
+        "div",
+        { class: "table-wrap" },
+        h(
+          "table",
+          { class: "price-table" },
+          h(
+            "thead",
+            {},
+            h(
+              "tr",
+              {},
+              h("th", {}, "Provider"),
+              h("th", {}, "Model"),
+              h("th", { class: "num" }, "Input $ / 1M tokens"),
+              h("th", { class: "num" }, "Output $ / 1M tokens"),
+              h("th", {}, ""),
+            ),
+          ),
+          h(
+            "tbody",
+            {},
+            rows.length
+              ? rows.map((r, i) =>
+                  h(
+                    "tr",
+                    { class: r.fresh ? "fresh" : "" },
+                    h(
+                      "td",
+                      {},
+                      h(
+                        "select",
+                        { "aria-label": "Provider", onchange: (e) => (r.section = e.target.value) },
+                        ["gemini", "jev"].map((s) =>
+                          h("option", { value: s, selected: s === r.section }, s),
+                        ),
+                      ),
+                    ),
+                    h(
+                      "td",
+                      {},
+                      h("input", {
+                        type: "text",
+                        "data-k": "model",
+                        value: r.model,
+                        placeholder: "model name, e.g. gemini-3.5-flash",
+                        "aria-label": "Model name",
+                        oninput: (e) => (r.model = e.target.value.trim()),
+                      }),
+                    ),
+                    h("td", { class: "num" }, num(r, "input")),
+                    h("td", { class: "num" }, num(r, "output")),
+                    h(
+                      "td",
+                      {},
+                      h(
+                        "button",
+                        {
+                          class: "ghost small",
+                          "aria-label": `Remove ${r.model}`,
+                          onclick: () => {
+                            rows.splice(i, 1);
+                            draw();
+                          },
+                        },
+                        "Remove",
+                      ),
+                    ),
+                  ),
+                )
+              : h(
+                  "tr",
+                  {},
+                  h(
+                    "td",
+                    { colspan: 5, class: "muted small" },
+                    "No prices yet. Add the models your runs use.",
+                  ),
+                ),
+          ),
+        ),
+      ),
+      h(
+        "div",
+        { class: "page-actions price-actions" },
+        h("button", { onclick: () => addRow("gemini") }, "Add model"),
+        h("button", { class: "primary", onclick: save }, "Save prices"),
+        h(
+          "span",
+          { class: "muted small" },
+          `Saved to ${data.path}. Every run's cost is recalculated from these prices.`,
+        ),
+      ),
+      data.llamaparse && Object.keys(data.llamaparse.tiers || {}).length
+        ? h(
+            "details",
+            { class: "more" },
+            h("summary", {}, "LlamaParse (read-only, $ per page)"),
+            kv(
+              Object.entries(data.llamaparse.tiers).map(([tier, usd]) => [
+                tier + (tier === data.llamaparse.default_tier ? " (default)" : ""),
+                fmtUsd(usd),
+              ]),
+            ),
+          )
+        : null,
+    );
+  };
+
+  const load = (d) => {
+    data = d;
+    PRICING = d;
+    rows = Object.entries(d.sections).flatMap(([section, models]) =>
+      Object.entries(models).map(([model, r]) => ({
+        section,
+        model,
+        input: r.input_per_million,
+        output: r.output_per_million,
+      })),
+    );
+    draw();
+  };
+
+  async function save() {
+    const sections = { gemini: {}, jev: {} };
+    for (const r of rows) {
+      if (!r.model) return toast("Every row needs a model name", true);
+      if (r.input == null || r.output == null || r.input < 0 || r.output < 0)
+        return toast(`${r.model}: prices must be numbers ≥ 0`, true);
+      if (sections.gemini[r.model] || sections.jev[r.model])
+        return toast(`${r.model} is listed twice`, true);
+      sections[r.section][r.model] = { input_per_million: r.input, output_per_million: r.output };
+    }
+    const d = await attempt(() => api("PUT", "/api/pricing", { sections }), "Prices saved");
+    if (d) load(d);
+  }
+
+  get("/api/pricing")
+    .then(load)
+    .catch((e) => mount(body, h("div", { class: "notice" }, e.message)));
+
+  return h(
+    "section",
+    { class: "card pad", id: "prices" },
+    h(
+      "div",
+      { class: "section-head" },
+      h("h2", {}, "Model prices"),
+      h("span", { class: "muted small" }, "USD per million tokens, from pricing.toml"),
+    ),
+    body,
+  );
 }
 
 // ---------- page ----------
@@ -60,83 +467,207 @@ async function viewDreaming(params) {
       h(
         "p",
         { class: "lede" },
-        "Benchmark whimsync's Stage 4 pipeline (filter → context → retrieval → consolidation) under any mix of settings. Each configuration becomes one run; a run's configurations share a group.",
+        "Test whimsync's memory pipeline (Stage 4): pick what each step does, run it on sample conversations, and compare quality and cost.",
       ),
     ),
     seg(
       [
-        ["run", "New dreaming run"],
-        ["runs", "Dreaming runs"],
+        ["run", "New run"],
+        ["runs", "Runs"],
+        ["prices", "Prices"],
       ],
       tab,
       (t) => setHashParams("#/dreaming", { tab: t }),
     ),
   );
   if (tab === "runs") return viewDreamRuns(head, params);
+  if (tab === "prices") return mount($app, head, pricesPanel());
   return viewDreamForm(head, params);
+}
+
+/** The main control of each step (the rest sits under "Advanced"). */
+const MAIN_FIELDS = new Set([
+  "filter.strategy",
+  "context.includeTopic",
+  "context.attachPrevChunk",
+  "retrieval.strategy",
+  "consolidation.model",
+  "consolidation.grouping",
+]);
+
+const STEP_CARDS = [
+  {
+    step: "4a filter",
+    title: "4a · Noise filter",
+    help: "Drops small talk before the expensive LLM step. None sends every chunk on.",
+  },
+  {
+    step: "4b context",
+    title: "4b · Context",
+    help: "Extra context the consolidation LLM sees with each chunk.",
+  },
+  {
+    step: "4c retrieval",
+    title: "4c · Prior claims",
+    help: "Which existing memories are shown so the LLM can update or delete them.",
+  },
+  {
+    step: "4d consolidation",
+    title: "4d · Consolidation",
+    help: "The LLM that writes memory claims.",
+  },
+];
+
+const SESSION_SETS = [
+  { key: "min", label: "min", hint: "6 varied sessions, cheapest useful check", tags: ["min"] },
+  { key: "hf-min", label: "hf-min", hint: "6 sessions from public datasets", tags: ["hf-min"] },
+  { key: "hf", label: "hf", hint: "LoCoMo + LongMemEval sessions", tags: ["hf"] },
+  { key: "hand", label: "hand-written", hint: "targeted cases per step", notTag: "hf" },
+  { key: "all", label: "all", hint: "every session" },
+  { key: "custom", label: "Custom…", hint: "pick sessions or tags" },
+];
+
+/** Rough calls and tokens for one session under a config (an estimate, not a measurement). */
+function estimateSession(c, s, judge) {
+  const n = s.chunks || 1;
+  const kept = c.filter.strategy === "none" ? n : Math.max(1, s.signal || 1);
+  const windowFactor = { curr: 1, prev_curr: 2, prev_curr_next: 3 }[c.filter.window] || 1;
+  const out = [];
+  if (c.filter.strategy !== "none") {
+    const calls = Math.ceil(n / (c.filter.batchSize || 8));
+    const model = c.filter.strategy === "jev" ? c.filter.jevModel : c.filter.llmModel;
+    out.push({
+      model,
+      calls,
+      llm: c.filter.strategy === "llm",
+      input: n * 120 * windowFactor + calls * 300,
+      output: c.filter.strategy === "llm" ? n * 15 : 0,
+    });
+  }
+  const consCalls = c.consolidation.grouping === "per_chunk" ? kept : 1;
+  const prior = c.retrieval.strategy === "none" ? 0 : (c.retrieval.topK || 0) * 30;
+  out.push({
+    model: c.consolidation.model,
+    calls: consCalls,
+    llm: true,
+    input: consCalls * (1800 + prior) + kept * 150,
+    output: consCalls * 450,
+  });
+  if (judge)
+    out.push({
+      model: "gemini-3.5-flash",
+      calls: 1,
+      llm: true,
+      judge: true,
+      input: 2500,
+      output: 350,
+    });
+  return out;
 }
 
 async function viewDreamForm(head, params) {
   let info;
   try {
-    info = await get("/api/dreaming/options");
+    [info] = await Promise.all([get("/api/dreaming/options"), loadPricing().catch(() => null)]);
   } catch (e) {
     mount($app, head, h("div", { class: "notice" }, e.message));
     return;
   }
-  const saved = local.get("dream-form", {});
+  const saved = local.get("dream-form-v2", {});
   const defaults = info.defaults;
   const fields = info.fields;
+  const fieldOf = Object.fromEntries(fields.map((f) => [f.path, f]));
   const state = {
     values: Object.fromEntries(
       fields.map((f) => [f.path, saved.values?.[f.path] ?? dreamGetPath(defaults, f.path)]),
     ),
+    compare: saved.compare ?? false,
+    multi: saved.multi || {},
     sweep: new Set(saved.sweep || []),
     sweepValues: saved.sweepValues || {},
+    base: saved.base || "",
     presets: new Set((saved.presets || []).filter((p) => info.presets.some((x) => x.name === p))),
+    sessionSet: saved.sessionSet || "min",
     cases: new Set((saved.cases || []).filter((c) => info.sessions.some((s) => s.id === c))),
     tags: new Set((saved.tags || []).filter((t) => info.tags.includes(t))),
+    sessionQuery: "",
     runs: saved.runs || 1,
-    judge: saved.judge ?? true,
+    judge: saved.judge ?? false,
     rpm: saved.rpm ?? 0,
     concurrency: saved.concurrency ?? 2,
     label: params.get("label") || saved.label || "",
     group: saved.group || "",
   };
   const persist = () =>
-    local.set("dream-form", {
+    local.set("dream-form-v2", {
       ...state,
+      sessionQuery: undefined,
       sweep: [...state.sweep],
       presets: [...state.presets],
       cases: [...state.cases],
       tags: [...state.tags],
     });
 
-  /** Values that matter for `field.when`: the set value, or every swept value. */
+  const isMulti = (path) => state.compare && MAIN_FIELDS.has(path);
+  const multiOf = (path) => {
+    const vals = state.multi[path];
+    return vals?.length ? vals : [fieldText(state.values[path])];
+  };
+  /** Values that matter for `field.when`: the set value, or every compared/swept value. */
   const liveValues = (path) =>
-    state.sweep.has(path) ? state.sweepValues[path] || [] : [state.values[path]];
+    isMulti(path)
+      ? multiOf(path)
+      : state.sweep.has(path)
+        ? state.sweepValues[path] || []
+        : [state.values[path]];
   const visible = (f) =>
     !f.when || liveValues(f.when.path).some((v) => f.when.in.includes(String(v)));
+
+  const sessionSet = () => SESSION_SETS.find((s) => s.key === state.sessionSet) || SESSION_SETS[0];
+  const pickedSessions = () => {
+    const set = sessionSet();
+    if (set.key === "all") return info.sessions;
+    if (set.tags) return info.sessions.filter((s) => set.tags.some((t) => s.tags.includes(t)));
+    if (set.notTag) return info.sessions.filter((s) => !s.tags.includes(set.notTag));
+    if (!state.cases.size && !state.tags.size) return info.sessions;
+    return info.sessions.filter(
+      (s) => state.cases.has(s.id) || s.tags.some((t) => state.tags.has(t)),
+    );
+  };
 
   const request = () => {
     const sets = {};
     const sweeps = {};
     for (const f of fields) {
       if (!visible(f)) continue;
-      if (state.sweep.has(f.path)) {
-        const vals = (state.sweepValues[f.path] || []).map((v) => parseFieldValue(f, v));
-        if (vals.length) sweeps[f.path] = vals;
-      } else if (fieldText(state.values[f.path]) !== fieldText(dreamGetPath(defaults, f.path))) {
-        sets[f.path] = parseFieldValue(f, state.values[f.path]);
+      const vals = isMulti(f.path)
+        ? multiOf(f.path)
+        : state.sweep.has(f.path)
+          ? state.sweepValues[f.path] || []
+          : null;
+      if (vals && vals.length > 1) sweeps[f.path] = vals.map((v) => parseFieldValue(f, v));
+      else {
+        const v = vals?.length ? parseFieldValue(f, vals[0]) : state.values[f.path];
+        if (fieldText(v) !== fieldText(dreamGetPath(defaults, f.path)))
+          sets[f.path] = parseFieldValue(f, v);
       }
+    }
+    const set = sessionSet();
+    let cases = [];
+    let tags = [];
+    if (set.tags) tags = set.tags;
+    else if (set.notTag) cases = pickedSessions().map((s) => s.id);
+    else if (set.key === "custom") {
+      cases = [...state.cases];
+      tags = [...state.tags];
     }
     return {
       presets: [...state.presets],
       sets,
       sweeps,
       runs: Number(state.runs) || 1,
-      cases: [...state.cases],
-      tags: [...state.tags],
+      cases,
+      tags,
       label: state.label.trim() || null,
       group: state.group.trim() || null,
       judge: state.judge,
@@ -145,46 +676,148 @@ async function viewDreamForm(head, params) {
     };
   };
 
-  const stepsHost = h("div", { class: "stack" });
-  const presetsHost = h("div", { class: "option-cards dream-presets" });
+  const diagram = pipelineCard("Pipeline", "4a and 4c highlighted");
+  const toolbarHost = h("div", { class: "dream-toolbar" });
+  const stepsHost = h("div", { class: "dream-steps" });
   const sessionsHost = h("div", {});
   const preview = h("div", { class: "run-summary" });
-  const runBtn = h("button", { class: "primary big" }, "Start dreaming run");
+  const runBtn = h("button", { class: "primary big" }, "Start run");
 
-  // ---- option controls ----
-  function control(f) {
-    const onChange = (v) => {
-      state.values[f.path] = v;
-      changed();
-    };
-    const v = state.values[f.path];
-    if (f.type === "enum")
+  // ---- controls ----
+  const setValue = (path, v) => {
+    state.values[path] = v;
+    changed();
+  };
+
+  /** The step's main choice: a segmented control, or a multi-select in compare mode. */
+  function choice(path, opts, ariaLabel) {
+    const f = fieldOf[path];
+    if (!isMulti(path))
       return h(
-        "select",
-        { onchange: (e) => onChange(e.target.value) },
-        f.options.map((o) => h("option", { value: o, selected: o === v }, o)),
+        "div",
+        { class: "seg-wrap", "aria-label": ariaLabel },
+        seg(opts, fieldText(state.values[path]), (v) => setValue(path, parseFieldValue(f, v))),
       );
-    if (f.type === "boolean")
-      return h("input", {
+    const cur = new Set(multiOf(path));
+    return h(
+      "div",
+      { class: "seg multi", role: "group", "aria-label": `${ariaLabel} (pick several)` },
+      opts.map(([value, label]) =>
+        h(
+          "button",
+          {
+            class: cur.has(value) ? "on" : "",
+            "aria-pressed": String(cur.has(value)),
+            onclick: () => {
+              const next = new Set(cur);
+              next.has(value) ? next.delete(value) : next.add(value);
+              if (!next.size) return toast("Keep at least one option", true);
+              state.multi[path] = opts.map((o) => o[0]).filter((o) => next.has(o));
+              state.values[path] = parseFieldValue(f, state.multi[path][0]);
+              changed();
+            },
+          },
+          cur.has(value) ? "✓ " : "",
+          label,
+        ),
+      ),
+    );
+  }
+
+  const enumOpts = (path, names) => fieldOf[path].options.map((o) => [o, names?.[o] || o]);
+  const onOff = [
+    ["true", "On"],
+    ["false", "Off"],
+  ];
+
+  function toggle(path, title, hint) {
+    if (isMulti(path))
+      return h(
+        "div",
+        { class: "field" },
+        h("span", { class: "field-label" }, title),
+        choice(path, onOff, title),
+        h("small", { class: "muted" }, hint),
+      );
+    return h(
+      "label",
+      { class: "switch-row" },
+      h("input", {
         type: "checkbox",
         role: "switch",
-        checked: v === true,
-        onchange: (e) => onChange(e.target.checked),
-      });
-    if (f.type === "number" || f.type === "integer")
-      return h("input", {
-        type: "number",
-        value: fieldText(v),
-        min: f.min,
-        max: f.max,
-        step: f.type === "integer" ? 1 : f.stepSize || "any",
-        onchange: (e) => onChange(e.target.value === "" ? null : Number(e.target.value)),
-      });
-    return h("input", {
+        checked: state.values[path] === true,
+        onchange: (e) => setValue(path, e.target.checked),
+      }),
+      h("span", {}, h("b", {}, title), h("small", {}, hint)),
+    );
+  }
+
+  const knownModels = () => {
+    const set = new Set([
+      dreamGetPath(defaults, "consolidation.model"),
+      dreamGetPath(defaults, "filter.llmModel"),
+      ...info.presets.map((p) => p.overrides?.consolidation?.model).filter(Boolean),
+      ...Object.keys(PRICING?.sections?.gemini || {}),
+      ...multiOf("consolidation.model"),
+      state.values["consolidation.model"],
+    ]);
+    return [...set].filter(Boolean);
+  };
+
+  function modelControl() {
+    const path = "consolidation.model";
+    const list = h(
+      "datalist",
+      { id: "dream-models" },
+      knownModels().map((m) => h("option", { value: m })),
+    );
+    if (!isMulti(path))
+      return h(
+        "div",
+        {},
+        h("input", {
+          type: "text",
+          list: "dream-models",
+          value: fieldText(state.values[path]),
+          "aria-label": "Consolidation model",
+          onchange: (e) => setValue(path, e.target.value.trim()),
+        }),
+        list,
+      );
+    const add = h("input", {
       type: "text",
-      value: fieldText(v),
-      onchange: (e) => onChange(e.target.value),
+      list: "dream-models",
+      placeholder: "add a model…",
+      "aria-label": "Add a model to compare",
     });
+    return h(
+      "div",
+      {},
+      choice(
+        path,
+        knownModels().map((m) => [m, m]),
+        "Consolidation model",
+      ),
+      h(
+        "div",
+        { class: "inline-add" },
+        add,
+        list,
+        h(
+          "button",
+          {
+            class: "small",
+            onclick: () => {
+              const m = add.value.trim();
+              if (!m) return;
+              state.multi[path] = [...new Set([...multiOf(path), m])];
+              changed();
+            },
+          },
+          "Add",
+        ),
+      ),
+    );
   }
 
   function sweepControl(f) {
@@ -197,21 +830,20 @@ async function viewDreamForm(head, params) {
     if (choices)
       return h(
         "div",
-        { class: "chips" },
+        { class: "seg multi", role: "group" },
         choices.map((o) =>
           h(
-            "label",
-            { class: "chip" },
-            h("input", {
-              type: "checkbox",
-              checked: cur.has(o),
-              onchange: (e) => {
+            "button",
+            {
+              class: cur.has(o) ? "on" : "",
+              "aria-pressed": String(cur.has(o)),
+              onclick: () => {
                 const next = new Set(cur);
-                e.target.checked ? next.add(o) : next.delete(o);
+                next.has(o) ? next.delete(o) : next.add(o);
                 setVals(choices.filter((c) => next.has(c)));
               },
-            }),
-            " ",
+            },
+            cur.has(o) ? "✓ " : "",
             o,
           ),
         ),
@@ -220,11 +852,46 @@ async function viewDreamForm(head, params) {
       type: "text",
       value: [...cur].join(", "),
       placeholder: "comma separated, e.g. 0.2, 0.35, 0.5",
+      "aria-label": `${f.label} values`,
       onchange: (e) => setVals(csvList(e.target.value)),
     });
   }
 
-  function fieldRow(f) {
+  function control(f) {
+    const v = state.values[f.path];
+    if (f.type === "enum")
+      return h(
+        "select",
+        { "aria-label": f.label, onchange: (e) => setValue(f.path, e.target.value) },
+        f.options.map((o) => h("option", { value: o, selected: o === v }, o)),
+      );
+    if (f.type === "boolean")
+      return h("input", {
+        type: "checkbox",
+        role: "switch",
+        "aria-label": f.label,
+        checked: v === true,
+        onchange: (e) => setValue(f.path, e.target.checked),
+      });
+    if (f.type === "number" || f.type === "integer")
+      return h("input", {
+        type: "number",
+        "aria-label": f.label,
+        value: fieldText(v),
+        min: f.min,
+        max: f.max,
+        step: f.type === "integer" ? 1 : f.stepSize || "any",
+        onchange: (e) => setValue(f.path, e.target.value === "" ? null : Number(e.target.value)),
+      });
+    return h("input", {
+      type: "text",
+      "aria-label": f.label,
+      value: fieldText(v),
+      onchange: (e) => setValue(f.path, e.target.value),
+    });
+  }
+
+  function advancedRow(f) {
     const swept = state.sweep.has(f.path);
     const def = dreamGetPath(defaults, f.path);
     const isDefault = !swept && fieldText(state.values[f.path]) === fieldText(def);
@@ -235,30 +902,28 @@ async function viewDreamForm(head, params) {
         "div",
         { class: "dream-field-head" },
         h("span", { class: "field-label", title: f.path }, f.label),
-        h("code", { class: "small muted" }, f.path),
         h(
-          "label",
-          { class: "small", title: "Run every listed value (one configuration each)" },
-          h("input", {
-            type: "checkbox",
-            checked: swept,
-            onchange: (e) => {
-              if (e.target.checked) {
+          "button",
+          {
+            class: "linkish small",
+            onclick: () => {
+              if (swept) state.sweep.delete(f.path);
+              else {
                 state.sweep.add(f.path);
                 if (!state.sweepValues[f.path]?.length)
                   state.sweepValues[f.path] = [fieldText(state.values[f.path])];
-              } else state.sweep.delete(f.path);
+              }
               changed();
             },
-          }),
-          " sweep",
+          },
+          swept ? "use one value" : "try several values",
         ),
         isDefault
           ? null
           : h(
               "button",
               {
-                class: "ghost small",
+                class: "linkish small",
                 title: `Default: ${fieldText(def)}`,
                 onclick: () => {
                   state.sweep.delete(f.path);
@@ -270,100 +935,301 @@ async function viewDreamForm(head, params) {
             ),
       ),
       swept ? sweepControl(f) : control(f),
-      h("small", { class: "muted" }, f.help, swept ? "" : ` Default: ${fieldText(def)}.`),
+      h(
+        "small",
+        { class: "muted" },
+        f.help,
+        swept ? " Each value becomes its own configuration." : ` Default: ${fieldText(def)}.`,
+      ),
+    );
+  }
+
+  const openAdvanced = new Set(saved.openAdvanced || []);
+  function stepCard({ step, title, help }) {
+    let main;
+    if (step === "4a filter")
+      main = choice("filter.strategy", enumOpts("filter.strategy", FILTER_NAMES), "Filter");
+    else if (step === "4b context")
+      main = h(
+        "div",
+        { class: "stack tight" },
+        toggle("context.includeTopic", "Include topic", "Session topic goes with every chunk."),
+        toggle("context.attachPrevChunk", "Previous chunk", "Shown read-only for context."),
+      );
+    else if (step === "4c retrieval")
+      main = choice(
+        "retrieval.strategy",
+        enumOpts("retrieval.strategy", RETRIEVAL_NAMES),
+        "Retrieval",
+      );
+    else
+      main = h(
+        "div",
+        { class: "stack tight" },
+        modelControl(),
+        choice(
+          "consolidation.grouping",
+          [
+            ["batch", "Batch chunks"],
+            ["per_chunk", "One call per chunk"],
+          ],
+          "Grouping",
+        ),
+      );
+    const advanced = fields.filter(
+      (f) => f.step === step && !MAIN_FIELDS.has(f.path) && visible(f),
+    );
+    const changedCount = advanced.filter(
+      (f) =>
+        state.sweep.has(f.path) ||
+        fieldText(state.values[f.path]) !== fieldText(dreamGetPath(defaults, f.path)),
+    ).length;
+    const emph = step === "4a filter" || step === "4c retrieval";
+    return h(
+      "section",
+      { class: "card pad step-card" + (emph ? " emph" : "") },
+      h("h3", {}, title),
+      h("p", { class: "muted small step-help" }, help),
+      main,
+      advanced.length
+        ? h(
+            "details",
+            {
+              class: "more step-advanced",
+              open: openAdvanced.has(step),
+              ontoggle: (e) => {
+                e.target.open ? openAdvanced.add(step) : openAdvanced.delete(step);
+                local.set("dream-form-v2", {
+                  ...local.get("dream-form-v2", {}),
+                  openAdvanced: [...openAdvanced],
+                });
+              },
+            },
+            h(
+              "summary",
+              {},
+              "Advanced",
+              changedCount ? h("span", { class: "badge info" }, `${changedCount} changed`) : null,
+            ),
+            advanced.map(advancedRow),
+          )
+        : null,
+    );
+  }
+
+  function applyBase(name) {
+    const p = info.presets.find((x) => x.name === name);
+    const cfg = deepMerge(defaults, p?.overrides);
+    for (const f of fields) state.values[f.path] = dreamGetPath(cfg, f.path);
+    state.base = name;
+    state.multi = {};
+    state.sweep.clear();
+    changed();
+  }
+
+  function drawToolbar() {
+    mount(
+      toolbarHost,
+      h(
+        "label",
+        { class: "field inline" },
+        h("span", { class: "field-label" }, "Start from a preset"),
+        h(
+          "select",
+          { onchange: (e) => applyBase(e.target.value) },
+          h("option", { value: "", selected: !state.base }, "Defaults"),
+          info.presets.map((p) =>
+            h(
+              "option",
+              { value: p.name, selected: p.name === state.base, title: p.description },
+              p.name,
+            ),
+          ),
+        ),
+      ),
+      h(
+        "label",
+        {
+          class: "switch-row compact",
+          title: "Pick several options per step; every combination runs",
+        },
+        h("input", {
+          type: "checkbox",
+          role: "switch",
+          checked: state.compare,
+          onchange: (e) => {
+            state.compare = e.target.checked;
+            if (!state.compare)
+              for (const path of MAIN_FIELDS) {
+                if (state.multi[path]?.length)
+                  state.values[path] = parseFieldValue(fieldOf[path], state.multi[path][0]);
+              }
+            changed();
+          },
+        }),
+        h("span", {}, h("b", {}, "Compare options"), h("small", {}, "pick several per step")),
+      ),
+      h(
+        "details",
+        { class: "more preset-compare", open: state.presets.size > 0 },
+        h(
+          "summary",
+          {},
+          "Compare presets",
+          state.presets.size
+            ? h("span", { class: "badge info" }, `${state.presets.size} picked`)
+            : null,
+        ),
+        h(
+          "p",
+          { class: "muted small" },
+          "Each picked preset runs as its own configuration. Settings you changed below apply on top of every preset.",
+        ),
+        h(
+          "div",
+          { class: "chips" },
+          info.presets.map((p) =>
+            h(
+              "label",
+              { class: "chip" + (state.presets.has(p.name) ? " on" : ""), title: p.description },
+              h("input", {
+                type: "checkbox",
+                checked: state.presets.has(p.name),
+                onchange: (e) => {
+                  e.target.checked ? state.presets.add(p.name) : state.presets.delete(p.name);
+                  changed();
+                },
+              }),
+              " ",
+              p.name,
+            ),
+          ),
+        ),
+      ),
     );
   }
 
   function drawSteps() {
-    mount(
-      stepsHost,
-      DREAM_STEPS.map((step) => {
-        const rows = fields.filter((f) => f.step === step && visible(f));
-        return h(
-          "section",
-          { class: "card pad" },
-          h("h2", {}, DREAM_STEP_TITLES[step] || step),
-          rows.map(fieldRow),
-        );
-      }),
-    );
-  }
-
-  function drawPresets() {
-    mount(
-      presetsHost,
-      info.presets.map((p) =>
-        h(
-          "label",
-          { class: `option-card${state.presets.has(p.name) ? " on" : ""}` },
-          h("input", {
-            type: "checkbox",
-            checked: state.presets.has(p.name),
-            onchange: (e) => {
-              e.target.checked ? state.presets.add(p.name) : state.presets.delete(p.name);
-              changed();
-            },
-          }),
-          h("span", {}, h("b", {}, p.name), h("small", {}, p.description)),
-        ),
-      ),
-    );
+    mount(stepsHost, STEP_CARDS.map(stepCard));
   }
 
   function drawSessions() {
-    const toggle = (set, key) => (e) => {
-      e.target.checked ? set.add(key) : set.delete(key);
-      changed();
-    };
-    mount(
-      sessionsHost,
-      h(
-        "div",
-        { class: "field" },
-        h("span", { class: "field-label" }, "Tags (any match; none = all)"),
+    const set = sessionSet();
+    const count = (s) =>
+      s.key === "custom"
+        ? null
+        : s.key === "all"
+          ? info.sessions.length
+          : info.sessions.filter((x) =>
+              s.tags ? s.tags.some((t) => x.tags.includes(t)) : !x.tags.includes(s.notTag),
+            ).length;
+    const quick = h(
+      "div",
+      { class: "seg session-sets", role: "group", "aria-label": "Sessions" },
+      SESSION_SETS.map((s) =>
         h(
-          "div",
-          { class: "chips" },
-          info.tags.map((t) =>
-            h(
-              "label",
-              { class: "chip" },
-              h("input", {
-                type: "checkbox",
-                checked: state.tags.has(t),
-                onchange: toggle(state.tags, t),
-              }),
-              " ",
-              t,
-            ),
-          ),
+          "button",
+          {
+            class: s.key === set.key ? "on" : "",
+            "aria-pressed": String(s.key === set.key),
+            title: s.hint,
+            onclick: () => {
+              state.sessionSet = s.key;
+              changed();
+            },
+          },
+          s.label,
+          count(s) != null ? h("span", { class: "count" }, count(s)) : null,
+          s.key === "min" ? h("span", { class: "rec" }, "recommended") : null,
         ),
       ),
-      h(
+    );
+    let custom = null;
+    if (set.key === "custom") {
+      const toggleIn = (s, key) => (e) => {
+        e.target.checked ? s.add(key) : s.delete(key);
+        changed();
+      };
+      const q = state.sessionQuery.toLowerCase();
+      const list = info.sessions.filter(
+        (s) =>
+          !q ||
+          s.id.toLowerCase().includes(q) ||
+          (s.topic || "").toLowerCase().includes(q) ||
+          s.tags.some((t) => t.includes(q)),
+      );
+      const search = h("input", {
+        type: "search",
+        placeholder: "Search sessions, topics or tags",
+        value: state.sessionQuery,
+        "aria-label": "Search sessions",
+        oninput: (e) => {
+          state.sessionQuery = e.target.value;
+          drawSessions();
+          const el = sessionsHost.querySelector("input[type=search]");
+          el.focus();
+          el.setSelectionRange(el.value.length, el.value.length);
+        },
+      });
+      custom = h(
         "div",
-        { class: "pick-list" },
-        info.sessions.map((s) =>
+        { class: "stack tight", style: "margin-top:12px" },
+        h(
+          "div",
+          { class: "field" },
+          h("span", { class: "field-label" }, "Tags (sessions with any picked tag)"),
           h(
-            "label",
-            { class: "pick-item" },
-            h("input", {
-              type: "checkbox",
-              checked: state.cases.has(s.id),
-              onchange: toggle(state.cases, s.id),
-            }),
-            h(
-              "span",
-              {},
-              h("b", {}, s.id),
+            "div",
+            { class: "chips" },
+            info.tags.map((t) =>
               h(
-                "small",
-                {},
-                `${s.topic || "(no topic)"} · ${s.signal}/${s.chunks} signal chunks · ${s.tags.join(", ")}`,
+                "label",
+                { class: "chip" + (state.tags.has(t) ? " on" : "") },
+                h("input", {
+                  type: "checkbox",
+                  checked: state.tags.has(t),
+                  onchange: toggleIn(state.tags, t),
+                }),
+                " ",
+                t,
               ),
             ),
           ),
         ),
-      ),
+        search,
+        h(
+          "div",
+          { class: "pick-list" },
+          list.map((s) =>
+            h(
+              "label",
+              { class: "pick-item" },
+              h("input", {
+                type: "checkbox",
+                checked: state.cases.has(s.id),
+                onchange: toggleIn(state.cases, s.id),
+              }),
+              h(
+                "span",
+                {},
+                h("b", {}, s.id),
+                h(
+                  "small",
+                  {},
+                  `${s.topic || "(no topic)"} · ${s.signal}/${s.chunks} signal chunks · ${s.tags.join(", ")}`,
+                ),
+              ),
+            ),
+          ),
+        ),
+        h("p", { class: "muted small" }, "Nothing picked = all sessions."),
+      );
+    }
+    mount(
+      sessionsHost,
+      quick,
+      h("p", { class: "muted small", style: "margin:8px 0 0" }, set.hint, "."),
+      custom,
     );
   }
 
@@ -371,42 +1237,92 @@ async function viewDreamForm(head, params) {
   let previewTimer = null;
   function schedulePreview() {
     clearTimeout(previewTimer);
-    previewTimer = setTimeout(drawPreview, 350);
+    previewTimer = setTimeout(drawPreview, 300);
   }
   async function drawPreview() {
     const seq = ++previewSeq;
-    mount(preview, h("p", { class: "muted small" }, "Resolving configurations…"));
     try {
       const out = await api("POST", "/api/dreaming/dry-run", request());
       if (seq !== previewSeq) return;
-      const stat = (n, text) =>
-        h("div", { class: "rs-stat" }, h("b", {}, String(n)), h("span", {}, text));
+      diagram.update(out.variants.map((v) => v.config));
+      const sessions = pickedSessions();
+      let calls = 0;
+      let jevCalls = 0;
+      let usd = 0;
+      const missing = new Set();
+      for (const v of out.variants)
+        for (const s of sessions)
+          for (const e of estimateSession(v.config, s, state.judge)) {
+            if (e.llm) calls += e.calls * out.runs;
+            else jevCalls += e.calls * out.runs;
+            const rate = rateFor(e.model, PRICING);
+            if (!rate) missing.add(e.model);
+            else
+              usd +=
+                ((e.input / 1e6) * rate.input_per_million +
+                  (e.output / 1e6) * rate.output_per_million) *
+                out.runs;
+          }
+      const scale = sessions.length ? out.sessions / sessions.length : 1;
+      calls = Math.round(calls * scale);
+      jevCalls = Math.round(jevCalls * scale);
+      usd *= scale;
+      const n = out.variants.length;
+      const stat = (v, text) =>
+        h("div", { class: "rs-stat" }, h("b", {}, String(v)), h("span", {}, text));
       mount(
         preview,
         h(
           "div",
           { class: "rs-stats" },
-          stat(out.variants.length, out.variants.length === 1 ? "configuration" : "configurations"),
+          stat(n, n === 1 ? "configuration" : "configurations"),
           stat(out.sessions, "sessions"),
-          stat(out.runs, out.runs === 1 ? "run" : "runs"),
+          stat(out.runs, out.runs === 1 ? "repeat" : "repeats"),
         ),
         h(
           "p",
-          { class: "muted small" },
-          `${out.variants.length} configurations × ${out.sessions} sessions × ${out.runs} runs = ${out.jobs} pipeline runs${state.judge ? ", each judged" : ""}.`,
+          { class: "small dream-math" },
+          `${n} × ${out.sessions} × ${out.runs} ≈ `,
+          h("b", {}, `${calls.toLocaleString()} LLM calls`),
+          jevCalls ? ` + ${jevCalls.toLocaleString()} Jev calls` : "",
+          state.judge ? " (incl. judge)" : "",
         ),
         h(
-          "ul",
-          { class: "plain small dream-variants" },
-          out.variants.map((v) =>
-            h("li", {}, h("b", {}, v.name), " ", h("code", {}, v.description)),
+          "p",
+          { class: "small dream-estimate" },
+          "Estimated cost ",
+          h("b", {}, missing.size ? "–" : `≈ ${fmtUsd(usd)}`),
+          h(
+            "span",
+            { class: "muted" },
+            missing.size
+              ? [
+                  ` (no price for ${[...missing].join(", ")}; `,
+                  h("a", { href: "#/dreaming?tab=prices" }, "add prices"),
+                  ")",
+                ]
+              : " — a rough guess from typical token counts. The real cost is measured after the run.",
           ),
         ),
+        n > 1
+          ? h(
+              "details",
+              { class: "more" },
+              h("summary", {}, `${n} configurations`),
+              h(
+                "ul",
+                { class: "plain small dream-variants" },
+                out.variants.map((v) =>
+                  h("li", {}, h("b", {}, v.name), " ", h("code", {}, v.description)),
+                ),
+              ),
+            )
+          : null,
         h(
           "details",
           { class: "more" },
-          h("summary", {}, "Command"),
-          h("pre", { class: "md-raw" }, out.argv.join(" ")),
+          h("summary", {}, "CLI command"),
+          h("pre", { class: "md-raw" }, out.argv.slice(1).join(" ")),
         ),
       );
       runBtn.disabled = !out.sessions;
@@ -419,8 +1335,8 @@ async function viewDreamForm(head, params) {
 
   function changed() {
     persist();
+    drawToolbar();
     drawSteps();
-    drawPresets();
     drawSessions();
     schedulePreview();
   }
@@ -450,14 +1366,15 @@ async function viewDreamForm(head, params) {
     startJob("POST", "/api/dreaming/run", request(), "Dreaming run queued"),
   );
 
+  drawToolbar();
   drawSteps();
-  drawPresets();
   drawSessions();
   drawPreview();
 
   mount(
     $app,
     head,
+    diagram.el,
     h(
       "div",
       { class: "run-form" },
@@ -470,16 +1387,18 @@ async function viewDreamForm(head, params) {
           h(
             "div",
             { class: "section-head" },
-            h("h2", {}, "Presets"),
+            h("h2", {}, "Steps"),
             h(
               "span",
               { class: "muted small" },
-              "Each picked preset is one configuration (none = the settings below only). Settings below apply on top of every preset.",
+              state.compare
+                ? "Every combination of the picked options runs."
+                : "One choice per step. Turn on Compare options to test several.",
             ),
           ),
-          presetsHost,
+          toolbarHost,
+          stepsHost,
         ),
-        stepsHost,
         h(
           "section",
           { class: "card pad" },
@@ -487,7 +1406,7 @@ async function viewDreamForm(head, params) {
             "div",
             { class: "section-head" },
             h("h2", {}, "Sessions"),
-            h("span", { class: "muted small" }, "None picked = all sessions."),
+            h("span", { class: "muted small" }, "Sample conversations with known right answers."),
           ),
           sessionsHost,
         ),
@@ -496,16 +1415,11 @@ async function viewDreamForm(head, params) {
         "aside",
         { class: "card pad run-settings" },
         h("h2", {}, "Run"),
-        field("Run name", input("label", { type: "text", placeholder: "e.g. jev vs llm filter" })),
-        field(
-          "Group",
-          input("group", { type: "text", placeholder: "default: <name>-<time>" }),
-          "All configurations of this run share it.",
-        ),
+        field("Name", input("label", { type: "text", placeholder: "e.g. jev vs llm filter" })),
         field(
           "Repeats",
           input("runs", { type: "number", min: 1, max: 20 }),
-          "Each session is run this many times (mean ± std).",
+          "Run each session this many times to see how much results vary.",
         ),
         h(
           "label",
@@ -514,14 +1428,19 @@ async function viewDreamForm(head, params) {
           h(
             "span",
             {},
-            h("b", {}, "Gemini judge"),
-            h("small", {}, "Labels compound, noise and unsupported claims."),
+            h("b", {}, "LLM judge"),
+            h("small", {}, "Grades claim quality. Adds one LLM call per session."),
           ),
         ),
         h(
           "details",
           { class: "more" },
           h("summary", {}, "More settings"),
+          field(
+            "Group",
+            input("group", { type: "text", placeholder: "default: <name>-<time>" }),
+            "All configurations of this run share it.",
+          ),
           field(
             "Requests / minute",
             input("rpm", { type: "number", min: 0 }),
@@ -533,7 +1452,7 @@ async function viewDreamForm(head, params) {
             {
               class: "ghost small",
               onclick: () => {
-                local.set("dream-form", {});
+                local.set("dream-form-v2", {});
                 route();
               },
             },
@@ -633,6 +1552,13 @@ async function viewDreamRuns(head) {
                 h("th", {}, "Run"),
                 h("th", {}, "Configuration"),
                 DREAM_HEADLINE.map(([, label]) => h("th", { class: "num" }, label)),
+                h(
+                  "th",
+                  { class: "num", title: "Filter + consolidation, priced now from pricing.toml" },
+                  "Pipeline $",
+                ),
+                h("th", { class: "num", title: "LLM judge calls (evaluation only)" }, "Judge $"),
+                h("th", { class: "num" }, "Total $"),
               ),
             ),
             h(
@@ -658,11 +1584,17 @@ async function viewDreamRuns(head) {
                   ),
                   h(
                     "td",
-                    {},
+                    { class: "nowrap" },
                     h("a", { href: runLink(r.id) }, r.name),
                     h("div", { class: "small muted" }, fmtDate(r.created_at)),
                   ),
-                  h("td", { class: "small" }, h("code", {}, r.dreaming?.description || "defaults")),
+                  h(
+                    "td",
+                    { class: "small dream-config-cell" },
+                    (r.dreaming?.description || "defaults")
+                      .split(" ")
+                      .map((part) => h("code", {}, part)),
+                  ),
                   DREAM_HEADLINE.map(([key]) => {
                     const v = r.headline.all[key];
                     const vals = best(key);
@@ -673,12 +1605,116 @@ async function viewDreamRuns(head) {
                       v === (lowerBetter ? Math.min(...vals) : Math.max(...vals));
                     return h("td", { class: "num" + (top ? " better" : "") }, fmtDream(key, v));
                   }),
+                  costCells(r.cost),
                 );
               }),
             ),
           ),
         ),
       ),
+    ),
+  );
+}
+
+/** Pipeline / judge / total cells; "–" with the reason when a figure is unknown. */
+function costCells(cost) {
+  if (!cost)
+    return [
+      h("td", { class: "num muted" }, "–"),
+      h("td", { class: "num muted" }, "–"),
+      h("td", { class: "num muted" }, "–"),
+    ];
+  const noPrice = cost.missing_prices.length
+    ? `No price for ${cost.missing_prices.join(", ")}`
+    : null;
+  const cell = (v, why) =>
+    v == null
+      ? h(
+          "td",
+          { class: "num muted", title: why || noPrice || "" },
+          why ? "not recorded" : h("a", { href: "#/dreaming?tab=prices" }, "no price"),
+        )
+      : h("td", { class: "num" }, fmtUsd(v));
+  const judgeWhy =
+    cost.judge_status === "not_recorded" ? "This run predates judge usage tracking" : null;
+  return [
+    cell(cost.pipeline_usd),
+    cost.judge_status === "off"
+      ? h("td", { class: "num muted", title: "Judge was off" }, "off")
+      : cell(cost.judge_usd, judgeWhy),
+    cell(
+      cost.total_usd,
+      cost.pipeline_usd != null && cost.judge_status === "not_recorded"
+        ? "Judge cost not recorded"
+        : null,
+    ),
+  ];
+}
+
+/** Cost card for a run: what production would pay vs what the evaluation cost. */
+function costBreakdown(cost) {
+  if (!cost) return null;
+  const t = cost.tokens;
+  const tok = (x) =>
+    `${x.calls} calls · ${x.input_tokens.toLocaleString()} in / ${x.output_tokens.toLocaleString()} out tokens`;
+  const judge =
+    cost.judge_status === "off"
+      ? "off"
+      : cost.judge_status === "not_recorded"
+        ? "not recorded"
+        : fmtUsd(cost.judge_usd);
+  return h(
+    "div",
+    { class: "card pad" },
+    h(
+      "div",
+      { class: "section-head" },
+      h("h3", {}, "Cost"),
+      h("a", { class: "small", href: "#/dreaming?tab=prices" }, "Edit prices"),
+    ),
+    h(
+      "div",
+      { class: "cost-grid" },
+      [
+        ["Pipeline", fmtUsd(cost.pipeline_usd), "filter + consolidation"],
+        [
+          "Judge",
+          judge,
+          cost.judge_status === "not_recorded" ? "older run, evaluation only" : "evaluation only",
+        ],
+        ["Total", fmtUsd(cost.total_usd), "pipeline + judge"],
+        ["Per session", fmtUsd(cost.usd_per_session), "pipeline, what production pays"],
+        [
+          "Per 1k sessions",
+          fmtUsd(cost.usd_per_session == null ? null : cost.usd_per_session * 1000),
+          "pipeline",
+        ],
+      ].map(([label, value, hint]) =>
+        h(
+          "div",
+          { class: "cost-cell" },
+          h("span", { class: "muted small" }, label),
+          h("b", {}, value),
+          h("small", { class: "muted" }, hint),
+        ),
+      ),
+    ),
+    cost.missing_prices.length
+      ? h(
+          "p",
+          { class: "warn-text small" },
+          `No price for ${cost.missing_prices.join(", ")}, so totals that include it show –. `,
+          h("a", { href: "#/dreaming?tab=prices" }, "Add a price"),
+        )
+      : null,
+    h(
+      "p",
+      { class: "muted small" },
+      "Pipeline: ",
+      tok(t.pipeline),
+      t.judge.calls ? [h("br"), "Judge: ", tok(t.judge)] : null,
+      h("br"),
+      "Priced now from pricing.toml, so price edits apply to past runs.",
     ),
   );
 }
@@ -796,15 +1832,26 @@ async function viewDreamRun(runId, d, params) {
     h(
       "tbody",
       {},
-      Object.entries(data.summary || {}).map(([k, v]) =>
-        h(
+      Object.entries(data.summary || {}).map(([k, v]) => {
+        const now = k === "cost_usd_per_1k_sessions" && d.cost;
+        const mean = now
+          ? d.cost.usd_per_session == null
+            ? null
+            : d.cost.usd_per_session * 1000
+          : v.mean;
+        return h(
           "tr",
           {},
-          h("td", { title: catalog[k]?.description || "" }, catalog[k]?.label || k),
-          h("td", { class: "num" }, fmtDream(k, v.mean)),
-          h("td", { class: "num muted" }, v.std == null ? "–" : fmtDream(k, v.std)),
-        ),
-      ),
+          h(
+            "td",
+            { title: catalog[k]?.description || "" },
+            catalog[k]?.label || k,
+            now ? h("small", { class: "muted" }, " (current prices)") : null,
+          ),
+          h("td", { class: "num" }, fmtDream(k, mean)),
+          h("td", { class: "num muted" }, now || v.std == null ? "–" : fmtDream(k, v.std)),
+        );
+      }),
     ),
   );
   const stats = dreamSessionStats(data);
@@ -852,9 +1899,12 @@ async function viewDreamRun(runId, d, params) {
       }),
     ),
   );
+  const diagram = pipelineCard("Pipeline");
+  diagram.update(cfg.config || {});
   mount(
     $app,
     header,
+    h("div", { class: "detail-top" }, diagram.el, costBreakdown(d.cost)),
     h(
       "div",
       { class: "two-col", style: "margin-top:14px" },
@@ -939,7 +1989,11 @@ function dreamRunPane(e, r) {
   const res = r.result || {};
   const targets = new Set((e.expected.mutations || []).map((m) => m.targetClaimId));
   const prior = Object.fromEntries((e.priorClaims || []).map((c) => [c.id, c]));
-  const usage = [...(r.dream?.usage?.filter || []), ...(r.dream?.usage?.consolidation || [])];
+  const usage = [
+    ...(r.dream?.usage?.filter || []),
+    ...(r.dream?.usage?.consolidation || []),
+    ...(r.judge?.usage ? [{ ...r.judge.usage, model: `${r.judge.usage.model} (judge)` }] : []),
+  ];
   const m = r.dream?.metrics || {};
   return h(
     "div",

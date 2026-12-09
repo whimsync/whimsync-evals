@@ -495,7 +495,7 @@ function diffTable(pr, filter, onFilter, recomputed) {
                   .sort((x, y) => weight(y) - weight(x))
                   .map((r) => {
                     const u = rowSpec(r.row).unit;
-                    const unit = u === "ms" ? "ms" : undefined;
+                    const unit = u === "ms" || u === "usd" ? u : undefined;
                     return h(
                       "tr",
                       { class: `dt-${r.verdict}` },
