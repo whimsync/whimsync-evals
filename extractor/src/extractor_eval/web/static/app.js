@@ -1088,6 +1088,7 @@ function previousRunButton(record) {
 
 async function viewRun(runId, params) {
   const data = await get(`/api/runs/${enc(runId)}`);
+  if (data.record.suite === "dreaming") return viewDreamRun(runId, data, params);
   if (data.record.kind === "claims") return viewClaimsRun(runId, data, params);
   const { record, run, summary, scores } = data;
   let comments = data.comments;
@@ -2720,6 +2721,7 @@ async function route() {
     else if (parts[0] === "dataset" && parts[1]) await viewCase(parts[1]);
     else if (parts[0] === "dataset") await viewDataset(params);
     else if (parts[0] === "new-run") await viewNewRun(params);
+    else if (parts[0] === "dreaming") await viewDreaming(params);
     else if (parts[0] === "jobs" && parts[1]) await viewJob(parts[1]);
     else if (parts[0] === "jobs") await viewJobs();
     else if (parts[0] === "setup") await viewSetup();

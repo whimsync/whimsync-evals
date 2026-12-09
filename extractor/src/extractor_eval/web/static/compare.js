@@ -725,10 +725,23 @@ async function viewCompare(params) {
       " vs ",
       h("a", { href: runLink(cols[b].run) }, cols[b].name),
       cols[b].tier ? ` (${cols[b].tier})` : "",
-      scope === "verified"
-        ? ". Quality metrics count only cases whose expected output has been reviewed."
-        : ". Includes cases with draft expected output.",
+      isClaims
+        ? "."
+        : scope === "verified"
+          ? ". Quality metrics count only cases whose expected output has been reviewed."
+          : ". Includes cases with draft expected output.",
     ),
+    data.suite === "dreaming"
+      ? h(
+          "p",
+          { class: "pair-meta muted small" },
+          h("b", {}, "Before: "),
+          h("code", {}, cols[a].description || "defaults"),
+          " · ",
+          h("b", {}, "After: "),
+          h("code", {}, cols[b].description || "defaults"),
+        )
+      : null,
   );
 
   if (a === b) {

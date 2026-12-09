@@ -3571,3 +3571,63 @@ td.cell-worse {
   gap: 6px;
   margin: 10px 0 0;
 }
+
+/* ---------- dreaming ---------- */
+.dream-presets {
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+}
+.dream-field {
+  border-left: 3px solid transparent;
+  padding-left: 8px;
+}
+.dream-field.changed {
+  border-left-color: var(--accent);
+}
+.dream-field-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.dream-field-head .field-label {
+  margin: 0;
+}
+.dream-field-head label {
+  margin-left: auto;
+}
+.dream-variants {
+  max-height: 220px;
+  overflow: auto;
+}
+.dream-chunks {
+  display: grid;
+  gap: 6px;
+}
+.dream-chunk {
+  border: 1px solid var(--border);
+  border-left-width: 4px;
+  border-radius: var(--radius-sm);
+  padding: 6px 8px;
+}
+.dream-chunk-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.dream-chunk.kept {
+  border-left-color: var(--good);
+}
+.dream-chunk.dropped {
+  border-left-color: var(--muted);
+  opacity: 0.75;
+}
+.dream-chunk.lost {
+  border-left-color: var(--bad);
+  background: var(--bad-soft);
+}
+.dream-chunk.leaked {
+  border-left-color: var(--warn);
+  background: var(--warn-soft);
+}
