@@ -1,8 +1,9 @@
 /**
  * Dreaming summary: the claims-suite summary (claim/entity/mutation/judge
  * metrics) plus filter, retrieval, TTL and cost metrics per session.
- * Cost is priced from extractor/pricing.toml at summary time; results files
- * store token usage only, like the parser suite.
+ * Results files store token usage per row (filter, consolidation, judge);
+ * `priceRows` turns it into dollars with the current extractor/pricing.toml,
+ * so old runs can be repriced (`bun run dream -- --cost <file>`, and the UI).
  */
 import { readFileSync } from "node:fs";
 import type { ModelUsage } from "@whimsync/core";
@@ -24,15 +25,83 @@ export function loadPrices(path: string): Prices {
   }
 }
 
+/** Same lookup as the UI (extractor_eval/dreaming.py): bare, typesafe/ and models/ names. */
+function priceFor(prices: Prices, model: string) {
+  const bare = model.replace(/^(models|typesafe)\//, "");
+  for (const name of [model, bare, `typesafe/${bare}`, `models/${bare}`]) {
+    if (prices[name]) return prices[name];
+  }
+  return undefined;
+}
+
 /** USD for usage rows, or null when any model has no price. */
 export function priceUsage(rows: ModelUsage[], prices: Prices): number | null {
   let total = 0;
   for (const r of rows) {
-    const p = prices[r.model] ?? prices[r.model.replace(/^models\//, "")];
+    const p = priceFor(prices, r.model);
     if (!p) return null;
     total += (r.inputTokens * p.input_per_million + r.outputTokens * p.output_per_million) / 1e6;
   }
   return total;
+}
+
+export interface CostBreakdown {
+  /** Filter + consolidation (the pipeline under test). */
+  pipelineUsd: number | null;
+  /** LLM judge; null when a price is missing or the run recorded no judge usage. */
+  judgeUsd: number | null;
+  totalUsd: number | null;
+  sessions: number;
+  /** Judged rows whose judge usage wasn't recorded (runs before usage tracking). */
+  judgeUnrecorded: number;
+  /** No row was judged (--no-judge). */
+  judgeOff: boolean;
+  missingPrices: string[];
+}
+
+/** Prices every row of a run (all repeats) with the given prices. */
+export function priceRows(rows: DreamRun[], prices: Prices): CostBreakdown {
+  const pipeline = rows.flatMap((r) =>
+    r.dream ? [...r.dream.usage.filter, ...r.dream.usage.consolidation] : [],
+  );
+  const judged = rows.filter((r) => r.judge && !r.judge.synthetic && !r.judge.error);
+  const judge = judged.flatMap((r) => (r.judge?.usage ? [r.judge.usage] : []));
+  const judgeUnrecorded = judged.length - judge.length;
+  const missingPrices = [
+    ...new Set([...pipeline, ...judge].map((u) => u.model).filter((m) => !priceFor(prices, m))),
+  ].sort();
+  const pipelineUsd = priceUsage(pipeline, prices);
+  // No judged rows: the judge was off, which is not the same as $0.
+  const judgeUsd = !judged.length || judgeUnrecorded ? null : priceUsage(judge, prices);
+  return {
+    pipelineUsd,
+    judgeUsd,
+    totalUsd:
+      pipelineUsd === null || (judged.length && judgeUsd === null)
+        ? null
+        : pipelineUsd + (judgeUsd ?? 0),
+    sessions: rows.length,
+    judgeUnrecorded,
+    judgeOff: !judged.length,
+    missingPrices,
+  };
+}
+
+const usd = (v: number | null) => (v === null ? "-" : `$${v.toFixed(v < 1 ? 4 : 2)}`);
+
+export function formatCost(cost: CostBreakdown): string {
+  const lines = [
+    `Cost (${cost.sessions} session runs, current pricing.toml):`,
+    `  pipeline (filter + consolidation)  ${usd(cost.pipelineUsd)}`,
+    `  judge                              ${cost.judgeOff ? "off" : cost.judgeUnrecorded ? "not recorded" : usd(cost.judgeUsd)}`,
+    `  total                              ${usd(cost.totalUsd)}`,
+  ];
+  if (cost.missingPrices.length) {
+    lines.push(
+      `  missing prices: ${cost.missingPrices.join(", ")} (add them to extractor/pricing.toml)`,
+    );
+  }
+  return lines.join("\n");
 }
 
 export const DREAM_CATALOG: MetricSpec[] = [
@@ -102,6 +171,30 @@ export const DREAM_CATALOG: MetricSpec[] = [
   },
 ];
 
+DREAM_CATALOG.push(
+  ...(
+    [
+      [
+        "pipeline_cost_usd",
+        "Pipeline cost (USD)",
+        "Filter + consolidation cost of one pass over the sessions",
+      ],
+      ["judge_cost_usd", "Judge cost (USD)", "LLM judge cost of one pass over the sessions"],
+      ["total_cost_usd", "Total cost (USD)", "Pipeline + judge cost of one pass over the sessions"],
+    ] as const
+  ).map(
+    ([key, label, description]): MetricSpec => ({
+      key,
+      label,
+      better: "lower",
+      unit: "count",
+      tolerance: "relative",
+      summary: true,
+      description,
+    }),
+  ),
+);
+
 const nonNull = (v: (number | null)[]) => v.filter((x): x is number => x !== null);
 
 export function summarizeDreamRun(
@@ -121,6 +214,7 @@ export function summarizeDreamRun(
   const sumTokens = (k: "inputTokens" | "outputTokens") =>
     mean(usage.map((u) => u.reduce((a, r) => a + r[k], 0)));
   const pick = (f: (x: DreamMetrics) => number | null) => mean(nonNull(m.map(f)));
+  const cost = priceRows(rows, prices);
   return {
     ...base,
     filter_signal_recall: pick((x) => x.signalRecall),
@@ -142,5 +236,8 @@ export function summarizeDreamRun(
     cost_usd_per_1k_sessions: costs.some((c) => c === null)
       ? null
       : (mean(costs as number[]) ?? 0) * 1000,
+    pipeline_cost_usd: cost.pipelineUsd,
+    judge_cost_usd: cost.judgeUsd,
+    total_cost_usd: cost.totalUsd,
   };
 }

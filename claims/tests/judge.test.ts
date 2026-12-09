@@ -162,6 +162,22 @@ describe("createClaimJudge", () => {
   });
 });
 
+describe("judge usage", () => {
+  test("usage returned by the model is kept on the record", async () => {
+    const judge = createClaimJudge({
+      generate: async () => ({
+        text: JSON.stringify(compoundVerdict),
+        usage: { model: "m", calls: 1, inputTokens: 900, outputTokens: 120 },
+      }),
+      model: "m",
+      maxRetries: 0,
+    });
+    const record = await judge(episode, result(["User swapped coffee for green tea.", "x"], 2));
+    expect(record.usage?.inputTokens).toBe(900);
+    expect(record.verdict).not.toBeNull();
+  });
+});
+
 describe("runner + summary with a judge", () => {
   const fakeEmbed = async (texts: string[]) => texts.map(() => [1, 0]);
 

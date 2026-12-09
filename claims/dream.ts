@@ -34,10 +34,16 @@ import {
 } from "./src/dream/options";
 import { createDreamRunner, type DreamRun } from "./src/dream/runner";
 import { loadAllSessions, selectSessions } from "./src/dream/sessions";
-import { DREAM_CATALOG, loadPrices, summarizeDreamRun } from "./src/dream/summary";
+import {
+  DREAM_CATALOG,
+  formatCost,
+  loadPrices,
+  priceRows,
+  summarizeDreamRun,
+} from "./src/dream/summary";
 import { classifyError, pool, RateLimiter } from "./src/gemini";
 import { createClaimJudge, type JudgeModel, PROMPT_VERSION } from "./src/judge";
-import { gitSha, ResultStore, utcTimestamp } from "./src/results";
+import { gitSha, ResultStore, readRecords, utcTimestamp } from "./src/results";
 import { runKey } from "./src/runner";
 import { combineRuns, formatSummary } from "./src/summary";
 
@@ -61,7 +67,7 @@ const slug = (s: string) =>
     .slice(0, 60);
 
 function parseCli() {
-  const { values } = parseArgs({
+  const { values, positionals } = parseArgs({
     options: {
       preset: { type: "string", multiple: true, default: [] },
       set: { type: "string", multiple: true, default: [] },
@@ -85,7 +91,9 @@ function parseCli() {
       "dry-run": { type: "boolean", default: false },
       list: { type: "boolean", default: false },
       describe: { type: "boolean", default: false },
+      cost: { type: "boolean", default: false },
     },
+    allowPositionals: true,
   });
   return {
     presetNames: values.preset.flatMap(csv),
@@ -110,6 +118,8 @@ function parseCli() {
     dryRun: values["dry-run"],
     list: values.list,
     describe: values.describe,
+    cost: values.cost,
+    files: positionals,
   };
 }
 type Cli = ReturnType<typeof parseCli>;
@@ -183,7 +193,15 @@ function geminiJudge(model: string): JudgeModel {
       config: { responseMimeType: "application/json", responseJsonSchema: schema, temperature: 0 },
     });
     if (!response.text) throw new Error("Received empty text response from the judge.");
-    return response.text;
+    return {
+      text: response.text,
+      usage: {
+        model,
+        calls: 1,
+        inputTokens: response.usageMetadata?.promptTokenCount ?? 0,
+        outputTokens: response.usageMetadata?.candidatesTokenCount ?? 0,
+      },
+    };
   };
 }
 
@@ -278,6 +296,7 @@ async function runVariant(
   const summary = combineRuns(perRun);
   console.log(`\n=== ${variant.name} (${describeConfig(variant.config)}) ===`);
   console.log(formatSummary(summary, rows, DREAM_CATALOG));
+  console.log(`\n${formatCost(priceRows(rows, prices))}`);
 
   const path = store.finalize(
     {
@@ -335,6 +354,16 @@ async function main(): Promise<number> {
   const cli = parseCli();
   const presets = loadPresets(cli.presetsDir);
 
+  if (cli.cost) {
+    // Reprice finished runs with the current pricing.toml.
+    if (!cli.files.length) throw new Error("--cost needs one or more results files");
+    const prices = loadPrices(PRICING);
+    for (const file of cli.files) {
+      console.log(`\n${file}`);
+      console.log(formatCost(priceRows(readRecords<DreamRun>(resolve(file)), prices)));
+    }
+    return 0;
+  }
   if (cli.describe) {
     console.log(JSON.stringify(describe(cli, presets), null, 2));
     return 0;

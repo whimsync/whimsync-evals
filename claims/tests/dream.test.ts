@@ -15,7 +15,7 @@ import {
 import { createSessionRetriever } from "../src/dream/retriever";
 import { createDreamRunner, type DreamRun } from "../src/dream/runner";
 import { type DreamSession, loadAllSessions, validateSession } from "../src/dream/sessions";
-import { priceUsage, summarizeDreamRun } from "../src/dream/summary";
+import { priceRows, priceUsage, summarizeDreamRun } from "../src/dream/summary";
 
 const SUITE = join(import.meta.dir, "..");
 
@@ -212,5 +212,56 @@ describe("dream runner", () => {
     expect(
       priceUsage([{ model: "unpriced", calls: 1, inputTokens: 1, outputTokens: 0 }], prices),
     ).toBeNull();
+  });
+});
+
+describe("cost breakdown", () => {
+  const prices = {
+    "jev-1.14.0": { input_per_million: 0.042, output_per_million: 0 },
+    "gemini-test": { input_per_million: 0.1, output_per_million: 0.4 },
+    judge: { input_per_million: 1, output_per_million: 2 },
+  };
+  const usage = (model: string, inputTokens: number, outputTokens = 0) => ({
+    model,
+    calls: 1,
+    inputTokens,
+    outputTokens,
+  });
+  const row = (judgeUsage?: ReturnType<typeof usage>): DreamRun =>
+    ({
+      episodeId: "s",
+      run: 0,
+      latencyMs: 1,
+      dream: {
+        usage: {
+          filter: [usage("typesafe/jev-1.14.0", 1000)],
+          consolidation: [usage("gemini-test", 500, 100)],
+        },
+      },
+      judge: {
+        model: "judge",
+        promptVersion: "x",
+        verdict: null,
+        synthetic: false,
+        usage: judgeUsage,
+      },
+    }) as unknown as DreamRun;
+
+  test("prices pipeline and judge separately", () => {
+    const cost = priceRows([row(usage("judge", 2000, 500))], prices);
+    expect(cost.pipelineUsd).toBeCloseTo((1000 * 0.042 + 500 * 0.1 + 100 * 0.4) / 1e6);
+    expect(cost.judgeUsd).toBeCloseTo((2000 * 1 + 500 * 2) / 1e6);
+    expect(cost.totalUsd).toBeCloseTo((cost.pipelineUsd ?? 0) + (cost.judgeUsd ?? 0));
+    expect(cost.missingPrices).toEqual([]);
+  });
+
+  test("unrecorded judge usage and missing prices give null, never $0", () => {
+    const old = priceRows([row(undefined)], prices);
+    expect(old.judgeUnrecorded).toBe(1);
+    expect(old.judgeUsd).toBeNull();
+    expect(old.totalUsd).toBeNull();
+    const missing = priceRows([row(usage("judge", 1))], { judge: prices.judge });
+    expect(missing.pipelineUsd).toBeNull();
+    expect(missing.missingPrices).toEqual(["gemini-test", "typesafe/jev-1.14.0"]);
   });
 });
