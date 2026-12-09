@@ -1,0 +1,9 @@
+{
+  "name": "llm-filter",
+  "description": "Gemini Flash Lite scores chunks instead of Jev.",
+  "overrides": {
+    "filter": {
+      "strategy": "llm"
+    }
+  }
+}

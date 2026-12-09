@@ -42,6 +42,7 @@ function result(overrides: Partial<CognitiveExtractionResult> = {}): CognitiveEx
         confidence: 1,
         categories: [],
         occurredAt: null,
+        forgetAfter: null,
       },
       {
         tempId: "c2",
@@ -50,6 +51,7 @@ function result(overrides: Partial<CognitiveExtractionResult> = {}): CognitiveEx
         confidence: 1,
         categories: [],
         occurredAt: null,
+        forgetAfter: null,
       },
       {
         tempId: "c3",
@@ -58,6 +60,7 @@ function result(overrides: Partial<CognitiveExtractionResult> = {}): CognitiveEx
         confidence: 1,
         categories: [],
         occurredAt: null,
+        forgetAfter: null,
       },
     ],
     memoryRelationships: [],

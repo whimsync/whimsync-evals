@@ -1,0 +1,9 @@
+{
+  "name": "jev-curr-only",
+  "description": "Jev judging each chunk alone.",
+  "overrides": {
+    "filter": {
+      "window": "curr"
+    }
+  }
+}

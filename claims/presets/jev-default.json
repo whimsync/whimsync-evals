@@ -1,0 +1,5 @@
+{
+  "name": "jev-default",
+  "description": "Plan default: Jev noul, prev+curr+next, threshold 0.35, hybrid+recent retrieval.",
+  "overrides": {}
+}
