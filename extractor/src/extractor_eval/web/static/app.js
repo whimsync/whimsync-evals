@@ -2556,6 +2556,7 @@ async function viewClaimsRun(runId, d, params) {
       h("h3", {}, "Episodes"),
       h("div", { class: "table-wrap" }, episodes),
     ),
+    judgeRunFindings(data, (id) => runLink(runId, `?episode=${enc(id)}`)),
   );
 }
 
@@ -2613,9 +2614,10 @@ function claimsEpisode(runId, data, episodeId, comments) {
     "div",
     {},
     h("h2", {}, episodeId, " ", h("a", { class: "small", href: runLink(runId) }, "← all episodes")),
+    judgeFindingsCard(e, results),
     h(
       "div",
-      { class: "sbs", style: `--cols:${1 + results.length}` },
+      { class: "sbs", style: `--cols:${1 + results.length}`, "data-gap": "" },
       h(
         "div",
         { class: "card pane" },

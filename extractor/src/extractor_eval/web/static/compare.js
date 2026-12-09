@@ -548,7 +548,12 @@ function perDocument(data, a, b, runIds, tiers, isClaims) {
     metrics.some((m) => (u.values[m] || [])[a] != null && (u.values[m] || [])[b] != null),
   );
   if (!units.length) return null;
-  const sOf = (m) => (isClaims ? { better: "higher", unit: "ratio" } : spec(m));
+  const sOf = (m) =>
+    m === "judge_issues"
+      ? { better: "lower", unit: "count" }
+      : isClaims
+        ? { better: "higher", unit: "ratio" }
+        : spec(m);
   const unitHref = (u) =>
     `#/compare/unit?ids=${enc(runIds.join(","))}&case=${enc(u.case)}&unit=${enc(u.unit)}&tiers=${enc(tiers)}`;
   const score = (u) =>
@@ -583,7 +588,13 @@ function perDocument(data, a, b, runIds, tiers, isClaims) {
             {},
             h("th", {}, isClaims ? "Episode" : "Document · unit"),
             metrics.map((m) =>
-              h("th", { class: "num", title: spec(m).description || "" }, spec(m).label),
+              m === "judge_issues"
+                ? h(
+                    "th",
+                    { class: "num", title: "Problems the LLM judge found (fewer is better)" },
+                    "judge issues",
+                  )
+                : h("th", { class: "num", title: spec(m).description || "" }, spec(m).label),
             ),
           ),
         ),
@@ -606,7 +617,7 @@ function perDocument(data, a, b, runIds, tiers, isClaims) {
                   const v = u.values[m] || [];
                   if (v[a] == null || v[b] == null) return h("td", { class: "num faint" }, "–");
                   const vd = verdict(m, v[a], v[b], sOf(m));
-                  const unit = isClaims ? "ratio" : undefined;
+                  const unit = m === "judge_issues" ? "count" : isClaims ? "ratio" : undefined;
                   return h(
                     "td",
                     {

@@ -163,6 +163,43 @@ def _claims_verdict(spec: dict, base, other) -> str:
     return "better" if (delta > 0) == (spec["better"] == "higher") else "worse"
 
 
+JUDGE_PROBLEM_LABELS = {"compound", "partial", "noise", "unsupported"}
+
+
+def judge_issue_count(row: dict, expected_claims: int) -> int | None:
+    """
+    Problems the LLM judge found in one result row (same rules as the UI's
+    findings card): problem-labelled claims, invalid triples, and expected
+    claims no prediction covers. None when the judge was off or failed.
+    """
+    judge = row.get("judge")
+    if not judge or judge.get("error") or not judge.get("verdict"):
+        return None
+    verdict = judge["verdict"]
+    covered: set[int] = set()
+    problems = 0
+    for c in verdict.get("claims") or []:
+        if c.get("label") in ("matches", "compound", "partial"):
+            covered.update(c.get("expected") or [])
+        if c.get("label") in JUDGE_PROBLEM_LABELS:
+            problems += 1
+    problems += sum(1 for x in verdict.get("entities") or [] if x.get("label") == "invalid")
+    return problems + sum(1 for i in range(expected_claims) if i not in covered)
+
+
+def _judge_issues(data: dict, episode: str) -> float | None:
+    expected = len(
+        (((data.get("episodes") or {}).get(episode) or {}).get("expected") or {}).get("claims")
+        or []
+    )
+    counts = [
+        n
+        for r in data.get("results") or []
+        if r.get("episodeId") == episode and (n := judge_issue_count(r, expected)) is not None
+    ]
+    return sum(counts) / len(counts) if counts else None
+
+
 def _dream_mean(data: dict, episode: str, key: str) -> float | None:
     vals = [
         r["dream"]["metrics"][key]
@@ -263,7 +300,7 @@ def _compare_claims(run_ids: list[str]) -> dict:
                 if r["episodeId"] == episode and r.get("metrics")
             ]
             f1.append(sum(vals) / len(vals) if vals else None)
-        values = {"claim_f1": f1}
+        values = {"claim_f1": f1, "judge_issues": [_judge_issues(d, episode) for d in data]}
         if dreaming:
             values["signal_kept"] = [_dream_mean(d, episode, "signalRecall") for d in data]
         units.append({"key": episode, "case": episode, "unit": "", "values": values})
@@ -300,7 +337,11 @@ def _compare_claims(run_ids: list[str]) -> dict:
         ],
         "rows": rows,
         "units": units,
-        "unit_metrics": ["claim_f1", "signal_kept"] if dreaming else ["claim_f1"],
+        "unit_metrics": (
+            ["claim_f1", "signal_kept", "judge_issues"]
+            if dreaming
+            else ["claim_f1", "judge_issues"]
+        ),
         "consistency": _differences([{"settings": s} for s in settings]),
     }
 

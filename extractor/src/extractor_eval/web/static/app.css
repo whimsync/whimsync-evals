@@ -3809,3 +3809,106 @@ button.linkish {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* ---------- judge findings ---------- */
+.jf-card {
+  margin-bottom: 14px;
+}
+.jf {
+  display: grid;
+  gap: 14px;
+}
+.jf-summary {
+  margin: 0;
+  padding: 8px 12px;
+  border-left: 3px solid var(--border-strong);
+  background: var(--surface-2);
+}
+.jf-group {
+  display: grid;
+  gap: 6px;
+}
+.jf-group-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.jf-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+.jf-item {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.jf-unsupported,
+.jf-missed,
+.jf-invalid {
+  border-left: 3px solid var(--bad);
+}
+.jf-noise,
+.jf-compound,
+.jf-partial {
+  border-left: 3px solid var(--warn);
+}
+.jf-matches,
+.jf-valid_extra {
+  border-left: 3px solid var(--good);
+}
+.jf-text {
+  font-weight: 550;
+}
+.jf-reason {
+  margin: 6px 0 0;
+  padding: 0 0 0 10px;
+  border-left: 2px solid var(--border-strong);
+  color: var(--muted);
+  font-size: 13px;
+  font-style: italic;
+}
+.jf-reason::before {
+  content: "Judge: ";
+  font-style: normal;
+  font-weight: 600;
+}
+.jf-expected {
+  margin-top: 6px;
+}
+.jf-expected ul {
+  margin: 2px 0 0 14px;
+  list-style: disc;
+}
+.jf-ok {
+  margin: 0;
+  color: var(--good);
+  font-weight: 600;
+}
+.jf-run + .jf-run {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+.jf-run h4 {
+  margin: 0 0 8px;
+}
+.jf-chips {
+  margin-bottom: 12px;
+}
+.jf-chips .chip {
+  cursor: pointer;
+}
+.jf-chips .chip:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.jf-table td {
+  vertical-align: top;
+}
+.jf-chips .chip.on {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}

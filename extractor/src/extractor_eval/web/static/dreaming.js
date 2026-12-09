@@ -1864,9 +1864,16 @@ async function viewDreamRun(runId, d, params) {
       h(
         "tr",
         {},
-        ["Session", "Tags", "Claim F1", "Signal kept", "Noise dropped", "LLM calls", ""].map(
-          (x, i) => h("th", { class: i > 1 && i < 6 ? "num" : "" }, x),
-        ),
+        [
+          "Session",
+          "Tags",
+          "Claim F1",
+          "Signal kept",
+          "Noise dropped",
+          "LLM calls",
+          "Judge issues",
+          "",
+        ].map((x, i) => h("th", { class: i > 1 && i < 7 ? "num" : "" }, x)),
       ),
     ),
     h(
@@ -1894,6 +1901,7 @@ async function viewDreamRun(runId, d, params) {
           ),
           h("td", { class: "num" }, fmtDream("x", s.noise)),
           h("td", { class: "num" }, s.calls == null ? "–" : s.calls.toFixed(1)),
+          issuesCell(data, id),
           h("td", {}, n ? badge(`💬 ${n}`, "info") : null),
         );
       }),
@@ -1938,6 +1946,26 @@ async function viewDreamRun(runId, d, params) {
       h("h3", {}, "Sessions"),
       h("div", { class: "table-wrap" }, sessions),
     ),
+    judgeRunFindings(data, (id) => runLink(runId, `?session=${enc(id)}`)),
+  );
+}
+
+/** Judge problems for a session (mean over repeats); – when not judged. */
+function issuesCell(data, id) {
+  const e = data.episodes?.[id];
+  const counts = (data.results || [])
+    .filter((r) => r.episodeId === id)
+    .map((r) => judgeIssueCount(e, r))
+    .filter((n) => n != null);
+  if (!counts.length) return h("td", { class: "num muted", title: "Not judged" }, "–");
+  const n = counts.reduce((a, b) => a + b, 0) / counts.length;
+  return h(
+    "td",
+    {
+      class: "num" + (n ? " worse" : " better"),
+      title: counts.length > 1 ? "Mean over repeats" : "",
+    },
+    Number.isInteger(n) ? String(n) : n.toFixed(1),
   );
 }
 
@@ -2094,9 +2122,10 @@ function dreamSession(runId, data, sessionId, comments) {
     "div",
     {},
     h("h2", {}, sessionId, " ", h("a", { class: "small", href: runLink(runId) }, "← all sessions")),
+    judgeFindingsCard(e, results),
     h(
       "div",
-      { class: "sbs", style: `--cols:${1 + Math.max(1, results.length)}` },
+      { class: "sbs", style: `--cols:${1 + Math.max(1, results.length)}`, "data-gap": "" },
       h(
         "div",
         { class: "card pane" },
