@@ -25,6 +25,7 @@ from .. import compare as compare_mod
 from .. import dataset as ds
 from .. import metrics as catalog
 from ..config import read_json
+from .dream_api import router as dream_router
 from .manage_api import router as manage_router
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -51,6 +52,7 @@ app = FastAPI(
     lifespan=_lifespan,
 )
 app.include_router(manage_router)
+app.include_router(dream_router)
 _ALLOWED_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]", "testserver"}
 
 

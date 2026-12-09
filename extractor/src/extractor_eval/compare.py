@@ -163,8 +163,19 @@ def _claims_verdict(spec: dict, base, other) -> str:
     return "better" if (delta > 0) == (spec["better"] == "higher") else "worse"
 
 
+def _dream_mean(data: dict, episode: str, key: str) -> float | None:
+    vals = [
+        r["dream"]["metrics"][key]
+        for r in data.get("results", [])
+        if r["episodeId"] == episode
+        and (r.get("dream") or {}).get("metrics", {}).get(key) is not None
+    ]
+    return sum(vals) / len(vals) if vals else None
+
+
 def _compare_claims(run_ids: list[str]) -> dict:
     data = [read_json(store._paths(r)[0]) for r in run_ids]
+    dreaming = any(d.get("kind") == "dreaming" for d in data)
     specs: dict[str, dict] = {}
     for d in data:
         for spec in d.get("catalog", []):
@@ -200,7 +211,10 @@ def _compare_claims(run_ids: list[str]) -> dict:
                 if r["episodeId"] == episode and r.get("metrics")
             ]
             f1.append(sum(vals) / len(vals) if vals else None)
-        units.append({"key": episode, "case": episode, "unit": "", "values": {"claim_f1": f1}})
+        values = {"claim_f1": f1}
+        if dreaming:
+            values["signal_kept"] = [_dream_mean(d, episode, "signalRecall") for d in data]
+        units.append({"key": episode, "case": episode, "unit": "", "values": values})
     settings = [
         {
             k: d.get(k)
@@ -214,18 +228,27 @@ def _compare_claims(run_ids: list[str]) -> dict:
                 "evalsSha",
             )
         }
+        # dreaming runs: the full pipeline config, so differing paths show up
+        | ({"dreaming": (d.get("dreaming") or {}).get("config")} if dreaming else {})
         for d in data
     ]
     return {
         "kind": "claims",
+        "suite": "dreaming" if dreaming else "claims",
         "scope": "all",
         "columns": [
-            {"run": r, "name": store.meta(r)["name"], "tier": "", "label": store.meta(r)["name"]}
-            for r in run_ids
+            {
+                "run": r,
+                "name": store.meta(r)["name"],
+                "tier": "",
+                "label": store.meta(r)["name"],
+                "description": (d.get("dreaming") or {}).get("description"),
+            }
+            for r, d in zip(run_ids, data, strict=True)
         ],
         "rows": rows,
         "units": units,
-        "unit_metrics": ["claim_f1"],
+        "unit_metrics": ["claim_f1", "signal_kept"] if dreaming else ["claim_f1"],
         "consistency": _differences([{"settings": s} for s in settings]),
     }
 
