@@ -9,6 +9,7 @@
     "claims": "bun --env-file=.env claims/run.ts",
     "dream": "bun --env-file=.env claims/dream.ts",
     "dream:min": "bun --env-file=.env claims/dream.ts --tags min --no-judge --label min",
+    "dream:import": "bun claims/import/run.ts",
     "dream:list": "bun claims/dream.ts --list",
     "claims:compare": "uv run --project extractor extractor-eval compare",
     "test": "bun run test:claims && bun run test:extractor",

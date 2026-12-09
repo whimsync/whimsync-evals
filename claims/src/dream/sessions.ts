@@ -48,6 +48,8 @@ export interface DreamSession {
     entities?: ExpectedEntity[];
     mutations: ExpectedMutation[];
   };
+  /** Where an imported session came from (dataset, licence, reference). */
+  source?: { dataset: string; license: string; ref: string };
 }
 
 /** Fixed clock so prompts, ages and TTLs are identical across runs. */

@@ -42,6 +42,23 @@ bun run dream:min -- --preset retrieval-vector,retrieval-bm25,retrieval-hybrid -
 
 `dream:min` turns the judge off (the judge is the most expensive call per session). With the default config that is at most 5 consolidation calls and 6 Jev calls per configuration. Use `--set retrieval.topK=3` when comparing retrieval: with the default top 15, every strategy retrieves the whole small pool.
 
+## Real conversations: the `hf` sets
+
+`bun run dream:import` downloads two public conversational-memory datasets, filters them for windows that can be labelled confidently, and writes `claims/fixtures/sessions/hf-*.json` (already committed; re-run only to change the selection, e.g. `-- --locomo 20`):
+
+| Set | Sessions | Tests |
+|---|---|---|
+| `locomo` | 10 windows of 6 real chat turns | Filter on real small talk vs facts; claim extraction from casual chat; recent same-source priors |
+| `longmemeval` | 8 knowledge updates (one real user message each) | Retrieval of the outdated claim among 7 similar ones, and the `update` mutation |
+
+```bash
+bun run dream -- --tags hf-min --no-judge --preset baseline-no-filter,jev-default,llm-filter   # 6 sessions
+bun run dream -- --tags hf --no-judge --preset jev-default                                    # all 18
+bun run dream -- --tags longmemeval --no-judge --preset retrieval-vector,retrieval-bm25,retrieval-hybrid --set retrieval.topK=3
+```
+
+Sources, licences and how labels are derived: [claims/fixtures/sessions/README.md](../claims/fixtures/sessions/README.md). LoCoMo is CC BY-NC 4.0 (non-commercial use only).
+
 ## Running
 
 ```bash

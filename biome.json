@@ -7,6 +7,8 @@
       "!node_modules",
       "!parser",
       "!claims/results",
+      "!claims/.cache",
+      "!claims/fixtures/sessions/hf-*.json",
       "!extractor/results",
       "!extractor/cases",
       "!extractor/.venv",
