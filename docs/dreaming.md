@@ -22,6 +22,26 @@ JEV_PROVIDER=aiml         AIML_API_KEY=...
 
 Runs that use `filter.strategy=none` or `llm` need no Jev credentials.
 
+## Cheapest useful run: the `min` set
+
+Six tiny sessions (14 chunks, ~450 characters of text) tagged `min`. Each tests one behaviour:
+
+| Session | Tests |
+|---|---|
+| `min-noise` | All noise: a filter should drop everything, so 0 LLM calls |
+| `min-reference` | Filtered setup + "the first one" (read-only prev chunk), recent same-source mutation |
+| `min-lookahead` | Question whose answer is in the next chunk (window) |
+| `min-vector` | Update found only by meaning (Puma trainers vs Adidas shoes), 8 near-miss priors |
+| `min-bm25` | Update found by the exact name `pymupdf4llm`, 8 near-miss priors |
+| `min-ttl` | Temporary event (needs `forgetAfter`) next to a durable goal |
+
+```bash
+bun run dream:min -- --preset baseline-no-filter,jev-default,llm-filter
+bun run dream:min -- --preset retrieval-vector,retrieval-bm25,retrieval-hybrid --set retrieval.topK=3
+```
+
+`dream:min` turns the judge off (the judge is the most expensive call per session). With the default config that is at most 5 consolidation calls and 6 Jev calls per configuration. Use `--set retrieval.topK=3` when comparing retrieval: with the default top 15, every strategy retrieves the whole small pool.
+
 ## Running
 
 ```bash
