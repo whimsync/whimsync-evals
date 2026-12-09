@@ -237,3 +237,109 @@ def dry_run(req: DreamRequest, info: dict) -> dict:
         "jobs": len(variants) * len(sessions) * req.runs,
         "argv": command(args),
     }
+
+
+# ---- cost (priced when read, from the current pricing.toml) ------------------------------
+
+
+def model_rate(model: str | None, prices: dict) -> dict | None:
+    """Price row for a model from [gemini] or [jev], tolerating provider prefixes."""
+    if not model:
+        return None
+    table = {**(prices.get("gemini") or {}), **(prices.get("jev") or {})}
+    bare = model.removeprefix("models/").removeprefix("typesafe/")
+    for candidate in (model, bare, f"typesafe/{bare}", f"models/{bare}"):
+        if candidate in table:
+            return table[candidate]
+    return None
+
+
+def _tokens(rows: list[dict]) -> dict:
+    return {
+        "calls": sum(int(u.get("calls") or 0) for u in rows),
+        "input_tokens": sum(int(u.get("inputTokens") or 0) for u in rows),
+        "output_tokens": sum(int(u.get("outputTokens") or 0) for u in rows),
+    }
+
+
+def _usd(rows: list[dict], prices: dict, missing: set[str]) -> float | None:
+    """Dollars for usage rows; None when any model has no price (never $0)."""
+    total, priced = 0.0, True
+    for u in rows:
+        rate = model_rate(u.get("model"), prices)
+        if rate is None:
+            missing.add(str(u.get("model")))
+            priced = False
+            continue
+        total += (int(u.get("inputTokens") or 0) / 1e6) * float(
+            rate.get("input_per_million", 0)
+        ) + (int(u.get("outputTokens") or 0) / 1e6) * float(rate.get("output_per_million", 0))
+    return round(total, 6) if priced else None
+
+
+def usage_models(data: dict) -> set[str]:
+    """Every model a dreaming results file used (pipeline and judge)."""
+    models: set[str] = set()
+    for r in data.get("results") or []:
+        usage = (r.get("dream") or {}).get("usage") or {}
+        for u in [*(usage.get("filter") or []), *(usage.get("consolidation") or [])]:
+            if u.get("model"):
+                models.add(u["model"])
+        judge_usage = (r.get("judge") or {}).get("usage")
+        if judge_usage and judge_usage.get("model"):
+            models.add(judge_usage["model"])
+    return models
+
+
+def run_cost(data: dict, prices: dict | None = None) -> dict:
+    """
+    What a dreaming run cost with today's prices:
+    pipeline (Jev/LLM filter + consolidation), judge (an evaluation cost, kept
+    apart), their total, and pipeline cost per session (what production pays).
+    `judge_status` is "off", "not_recorded" (runs from before judge usage was
+    stored) or "recorded".
+    """
+    from . import costs
+
+    prices = prices or costs.pricing()
+    rows = data.get("results") or []
+    pipeline: list[dict] = []
+    judge: list[dict] = []
+    judged_calls = 0
+    judge_missing_usage = False
+    for r in rows:
+        usage = (r.get("dream") or {}).get("usage") or {}
+        pipeline += [*(usage.get("filter") or []), *(usage.get("consolidation") or [])]
+        record = r.get("judge")
+        # Synthetic verdicts made no call; failed calls report no usage.
+        if record and not record.get("synthetic") and not record.get("error"):
+            judged_calls += 1
+            if record.get("usage"):
+                judge.append(record["usage"])
+            else:
+                judge_missing_usage = True
+
+    missing: set[str] = set()
+    pipeline_usd = _usd(pipeline, prices, missing)
+    if not judged_calls:
+        judge_status, judge_usd = "off", 0.0
+    elif judge_missing_usage:
+        judge_status, judge_usd = "not_recorded", None
+    else:
+        judge_status, judge_usd = "recorded", _usd(judge, prices, missing)
+    total_usd = (
+        None if pipeline_usd is None or judge_usd is None else round(pipeline_usd + judge_usd, 6)
+    )
+    sessions = sum(1 for r in rows if r.get("dream"))
+    return {
+        "pipeline_usd": pipeline_usd,
+        "judge_usd": judge_usd,
+        "total_usd": total_usd,
+        "judge_status": judge_status,
+        "sessions": sessions,
+        "usd_per_session": (
+            round(pipeline_usd / sessions, 8) if pipeline_usd is not None and sessions else None
+        ),
+        "missing_prices": sorted(missing),
+        "tokens": {"pipeline": _tokens(pipeline), "judge": _tokens(judge)},
+    }

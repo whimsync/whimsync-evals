@@ -19,7 +19,7 @@ import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
-from . import CLAIMS_RESULTS_DIR, RUNS_DIR, costs, stages
+from . import CLAIMS_RESULTS_DIR, RUNS_DIR, costs, dreaming, stages
 from .config import read_json, write_json
 
 CLAIMS_PREFIX = "claims:"
@@ -162,6 +162,15 @@ def summary(run_id: str) -> dict:
         is_dream = data.get("kind") == "dreaming"
         dream = data.get("dreaming") or {}
         headline_keys = DREAMING_HEADLINE if is_dream else CLAIMS_HEADLINE
+        headline = {k: (data.get("summary", {}).get(k) or {}).get("mean") for k in headline_keys}
+        cost = None
+        if is_dream:
+            # Priced now from stored usage, so pricing.toml edits apply to every run.
+            cost = dreaming.run_cost(data)
+            per_session = cost["usd_per_session"]
+            headline["cost_usd_per_1k_sessions"] = (
+                None if per_session is None else per_session * 1000
+            )
         return {
             "id": run_id,
             "kind": "claims",
@@ -186,11 +195,8 @@ def summary(run_id: str) -> dict:
             "tiers": [],
             "cases": len(data.get("episodes") or {}),
             "runs": data.get("runs"),
-            "headline": {
-                "all": {
-                    k: (data.get("summary", {}).get(k) or {}).get("mean") for k in headline_keys
-                }
-            },
+            "headline": {"all": headline},
+            "cost": cost,
             "comments": len(c),
             "draft_gold": False,
         }
