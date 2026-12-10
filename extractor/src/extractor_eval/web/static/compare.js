@@ -329,6 +329,8 @@ const GROUP_TITLES = {
   routing: "Routing",
   operational: "Speed, tokens and cost",
   performance: "Speed (repeated parses)",
+  cost: "Cost",
+  tokens: "Tokens",
 };
 const GROUP_ORDER = Object.keys(GROUP_TITLES);
 
@@ -495,7 +497,7 @@ function diffTable(pr, filter, onFilter, recomputed) {
                   .sort((x, y) => weight(y) - weight(x))
                   .map((r) => {
                     const u = rowSpec(r.row).unit;
-                    const unit = u === "ms" || u === "usd" ? u : undefined;
+                    const unit = ["ms", "usd", "tokens", "count"].includes(u) ? u : undefined;
                     return h(
                       "tr",
                       { class: `dt-${r.verdict}` },

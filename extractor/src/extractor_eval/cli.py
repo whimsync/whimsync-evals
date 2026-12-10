@@ -534,6 +534,18 @@ def runs_list(
                     else ""
                 )
             )
+            tok = cost.get("tokens") or {}
+            per = (tok.get("per_session") or {}).get("pipeline")
+            if per and not tok.get("pipeline_unrecorded"):
+                judge_per = (tok.get("per_session") or {}).get("judge")
+                cost_text += (
+                    f"  tokens/session: pipeline={per['total_tokens']:,.0f}"
+                    f" ({per['input_tokens']:,.0f} in / {per['output_tokens']:,.0f} out)"
+                    + (f" judge={judge_per['total_tokens']:,.0f}" if judge_per else "")
+                    + f" total run={tok['total']['total_tokens']:,}"
+                )
+            else:
+                cost_text += "  tokens: not recorded"
         typer.echo(
             f"{r['id']:<44} {r['name'][:28]:<28} {r.get('suite') or r['kind']:<9} "
             f"{r.get('status') or '':<20} "

@@ -15,7 +15,7 @@ import {
 import { createSessionRetriever } from "../src/dream/retriever";
 import { createDreamRunner, type DreamRun } from "../src/dream/runner";
 import { type DreamSession, loadAllSessions, validateSession } from "../src/dream/sessions";
-import { priceRows, priceUsage, summarizeDreamRun } from "../src/dream/summary";
+import { formatCost, priceRows, priceUsage, summarizeDreamRun } from "../src/dream/summary";
 
 const SUITE = join(import.meta.dir, "..");
 
@@ -263,5 +263,35 @@ describe("cost breakdown", () => {
     const missing = priceRows([row(usage("judge", 1))], { judge: prices.judge });
     expect(missing.pipelineUsd).toBeNull();
     expect(missing.missingPrices).toEqual(["gemini-test", "typesafe/jev-1.14.0"]);
+  });
+
+  test("counts tokens by step, judge separate", () => {
+    const t = priceRows(
+      [row(usage("judge", 2000, 500)), row(usage("judge", 2000, 500))],
+      prices,
+    ).tokens;
+    expect(t.filter.totalTokens).toBe(2000);
+    expect(t.consolidation).toEqual({
+      calls: 2,
+      inputTokens: 1000,
+      outputTokens: 200,
+      totalTokens: 1200,
+    });
+    expect(t.pipeline.totalTokens).toBe(3200);
+    expect(t.judge?.totalTokens).toBe(5000);
+    expect(t.total?.totalTokens).toBe(8200);
+    expect(formatCost(priceRows([row(usage("judge", 2000, 500))], prices))).toContain(
+      "pipeline per session",
+    );
+  });
+
+  test("tokens of old rows are unknown, not zero", () => {
+    const old = row(undefined);
+    (old.dream as unknown as { usage?: unknown }).usage = undefined;
+    const cost = priceRows([old], prices);
+    expect(cost.tokens.pipelineUnrecorded).toBe(1);
+    expect(cost.tokens.judge).toBeNull();
+    expect(cost.tokens.total).toBeNull();
+    expect(formatCost(cost)).toContain("not recorded");
   });
 });

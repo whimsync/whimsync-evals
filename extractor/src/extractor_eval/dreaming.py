@@ -255,10 +255,51 @@ def model_rate(model: str | None, prices: dict) -> dict | None:
 
 
 def _tokens(rows: list[dict]) -> dict:
+    inp = sum(int(u.get("inputTokens") or 0) for u in rows)
+    out = sum(int(u.get("outputTokens") or 0) for u in rows)
     return {
         "calls": sum(int(u.get("calls") or 0) for u in rows),
-        "input_tokens": sum(int(u.get("inputTokens") or 0) for u in rows),
-        "output_tokens": sum(int(u.get("outputTokens") or 0) for u in rows),
+        "input_tokens": inp,
+        "output_tokens": out,
+        "total_tokens": inp + out,
+    }
+
+
+def _per(tokens: dict, n: int) -> dict | None:
+    """Token counts averaged over n sessions (None when n is 0)."""
+    if not n:
+        return None
+    return {k: round(v / n, 1) for k, v in tokens.items()}
+
+
+def _by_model(steps: dict[str, list[dict]], prices: dict) -> list[dict]:
+    """One row per (step, model) with its tokens and today's price (None when unpriced)."""
+    out = []
+    for step, rows in steps.items():
+        models: dict[str, list[dict]] = {}
+        for u in rows:
+            models.setdefault(str(u.get("model") or "?"), []).append(u)
+        for model, group in sorted(models.items()):
+            out.append(
+                {"step": step, "model": model, **_tokens(group), "usd": _usd(group, prices, set())}
+            )
+    return out
+
+
+def session_tokens(row: dict) -> dict:
+    """Tokens one result row used: filter, consolidation, pipeline, judge (None if unknown)."""
+    usage = (row.get("dream") or {}).get("usage")
+    judge = row.get("judge") or {}
+    filt = _tokens((usage or {}).get("filter") or [])
+    cons = _tokens((usage or {}).get("consolidation") or [])
+    pipe = _tokens(
+        [*((usage or {}).get("filter") or []), *((usage or {}).get("consolidation") or [])]
+    )
+    return {
+        "filter": filt if usage is not None else None,
+        "consolidation": cons if usage is not None else None,
+        "pipeline": pipe if usage is not None else None,
+        "judge": _tokens([judge["usage"]]) if judge.get("usage") else None,
     }
 
 
@@ -307,8 +348,15 @@ def run_cost(data: dict, prices: dict | None = None) -> dict:
     judge: list[dict] = []
     judged_calls = 0
     judge_missing_usage = False
+    filt: list[dict] = []
+    cons: list[dict] = []
+    pipeline_unrecorded = 0
     for r in rows:
+        if r.get("dream") and (r["dream"].get("usage") is None):
+            pipeline_unrecorded += 1
         usage = (r.get("dream") or {}).get("usage") or {}
+        filt += usage.get("filter") or []
+        cons += usage.get("consolidation") or []
         pipeline += [*(usage.get("filter") or []), *(usage.get("consolidation") or [])]
         record = r.get("judge")
         # Synthetic verdicts made no call; failed calls report no usage.
@@ -341,5 +389,44 @@ def run_cost(data: dict, prices: dict | None = None) -> dict:
             round(pipeline_usd / sessions, 8) if pipeline_usd is not None and sessions else None
         ),
         "missing_prices": sorted(missing),
-        "tokens": {"pipeline": _tokens(pipeline), "judge": _tokens(judge)},
+        "tokens": run_tokens(
+            filt, cons, judge, prices, sessions, judged_calls, judge_status, pipeline_unrecorded
+        ),
+    }
+
+
+def run_tokens(
+    filt: list[dict],
+    cons: list[dict],
+    judge: list[dict],
+    prices: dict,
+    sessions: int,
+    judged: int,
+    judge_status: str,
+    pipeline_unrecorded: int = 0,
+) -> dict:
+    """
+    Tokens a run used, by step and by model, with per-session averages.
+    `pipeline` and `judge` keep their original shape (calls, input_tokens,
+    output_tokens) and gain total_tokens; everything else is additive.
+    """
+    pipeline = _tokens([*filt, *cons])
+    judge_t = _tokens(judge)
+    total = {k: pipeline[k] + judge_t[k] for k in pipeline}
+    return {
+        "pipeline": pipeline,
+        "judge": judge_t,
+        "filter": _tokens(filt),
+        "consolidation": _tokens(cons),
+        "total": total,
+        "judge_status": judge_status,
+        # Rows from before usage was recorded: their tokens are unknown, not 0.
+        "pipeline_unrecorded": pipeline_unrecorded,
+        "per_session": {
+            "pipeline": _per(pipeline, sessions),
+            # Judge averages over judged sessions only.
+            "judge": _per(judge_t, len(judge)) if judged and judge else None,
+            "total": _per(total, sessions) if judge_status != "not_recorded" else None,
+        },
+        "by_model": _by_model({"filter": filt, "consolidation": cons, "judge": judge}, prices),
     }

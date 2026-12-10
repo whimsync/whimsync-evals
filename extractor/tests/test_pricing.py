@@ -192,3 +192,62 @@ def test_store_and_compare_use_current_prices(results_dir):
     assert rows["pipeline_usd"]["values"] == [pytest.approx(per), pytest.approx(per)]
     assert rows["cost_usd_per_1k_sessions"]["values"][0] == pytest.approx(per * 1000)
     assert "$" in compare.console(result)
+
+
+# ---- tokens ------------------------------------------------------------------------------
+
+
+def test_run_tokens_by_step_model_and_session(prices_file):
+    judge = {"synthetic": False, "usage": usage("gemini-test", tin=3000, tout=1000)}
+    t = dreaming.run_cost({"results": [row("a", judge), row("b", judge)]})["tokens"]
+    # Original keys keep their shape (backward compatible), plus total_tokens.
+    assert t["pipeline"] == {
+        "calls": 4,
+        "input_tokens": 6000,
+        "output_tokens": 1000,
+        "total_tokens": 7000,
+    }
+    assert t["judge"]["total_tokens"] == 8000
+    assert t["filter"]["total_tokens"] == 4000
+    assert t["consolidation"]["total_tokens"] == 3000
+    assert t["total"]["total_tokens"] == 15000
+    assert t["per_session"]["pipeline"]["total_tokens"] == 3500
+    assert t["per_session"]["judge"]["total_tokens"] == 4000
+    assert t["per_session"]["total"]["total_tokens"] == 7500
+    assert t["pipeline_unrecorded"] == 0
+    steps = {(m["step"], m["model"]): m for m in t["by_model"]}
+    assert steps[("filter", "jev-1.14.0")]["usd"] == pytest.approx(4000 * 0.042 / 1e6)
+    assert steps[("judge", "gemini-test")]["total_tokens"] == 8000
+
+
+def test_tokens_for_old_runs_are_unknown_not_zero(prices_file):
+    old = row("a", {"synthetic": False})
+    del old["dream"]["usage"]
+    t = dreaming.run_cost({"results": [old]})["tokens"]
+    assert t["pipeline_unrecorded"] == 1
+    assert t["judge_status"] == "not_recorded"
+    assert t["per_session"]["judge"] is None and t["per_session"]["total"] is None
+    assert dreaming.session_tokens(old) == {
+        "filter": None,
+        "consolidation": None,
+        "pipeline": None,
+        "judge": None,
+    }
+
+
+def test_tokens_with_judge_off(prices_file):
+    t = dreaming.run_cost({"results": [row("a")]})["tokens"]
+    assert t["judge_status"] == "off"
+    assert t["per_session"]["judge"] is None
+    assert t["total"] == t["pipeline"]
+
+
+def test_compare_has_token_rows(results_dir):
+    write_run(results_dir, "jev", "gemini-test")
+    write_run(results_dir, "none", "gemini-test")
+    result = compare.compare(["claims:jev", "claims:none"])
+    rows = {r["key"]: r for r in result["rows"]}
+    assert rows["tokens_per_session_pipeline"]["values"] == [3500, 3500]
+    assert rows["tokens_per_session_pipeline"]["unit"] == "tokens"
+    assert rows["tokens_per_session_judge"]["notes"] == ["off", "off"]
+    assert rows["tokens_total"]["group"] == "tokens"

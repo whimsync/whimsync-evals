@@ -258,6 +258,53 @@ def _add_cost_rows(rows: list[dict], data: list[dict]) -> None:
 
 
 _COST_SPEC = {"better": "lower", "tolerance": "relative", "unit": "usd"}
+_TOKEN_SPEC = {"better": "lower", "tolerance": "relative", "unit": "tokens"}
+
+_TOKEN_ROWS = (
+    (("per_session", "pipeline"), "Pipeline tokens / session", "Filter + consolidation, in + out"),
+    (("per_session", "judge"), "Judge tokens / session", "LLM judge, in + out (evaluation only)"),
+    (("filter",), "Filter tokens (run)", "Jev or LLM filter, in + out"),
+    (("consolidation",), "Consolidation tokens (run)", "Consolidation LLM, in + out"),
+    (("total",), "Total tokens (run)", "Pipeline + judge, in + out"),
+)
+
+
+def _add_token_rows(rows: list[dict], data: list[dict]) -> None:
+    """Token counts from stored usage, next to cost. Unknown (older runs) stays None."""
+    tokens = [dreaming.run_cost(d)["tokens"] if d.get("kind") == "dreaming" else None for d in data]
+    for path, label, description in _TOKEN_ROWS:
+        values, notes = [], []
+        for t in tokens:
+            node = t
+            for k in path:
+                node = None if node is None else node.get(k)
+            value = None if node is None else node.get("total_tokens")
+            note = None
+            if t and path == ("per_session", "judge") and t["judge_status"] != "recorded":
+                value, note = (
+                    None,
+                    {"off": "off", "not_recorded": "not recorded"}[t["judge_status"]],
+                )
+            elif t and t["pipeline_unrecorded"] and path != ("per_session", "judge"):
+                value, note = None, "not recorded"
+            elif t and path == ("total",) and t["judge_status"] == "not_recorded":
+                value, note = None, "not recorded"
+            values.append(value)
+            notes.append(note)
+        rows.append(
+            {
+                "key": "tokens_" + "_".join(path),
+                "label": label,
+                "group": "tokens",
+                "better": "lower",
+                "unit": "tokens",
+                "description": description,
+                "values": values,
+                "stds": [None] * len(data),
+                "verdicts": [_claims_verdict(_TOKEN_SPEC, values[0], v) for v in values],
+                "notes": notes,
+            }
+        )
 
 
 def _compare_claims(run_ids: list[str]) -> dict:
@@ -289,6 +336,7 @@ def _compare_claims(run_ids: list[str]) -> dict:
         )
     if dreaming:
         _add_cost_rows(rows, data)
+        _add_token_rows(rows, data)
     episodes = sorted({e for d in data for e in (d.get("episodes") or {})})
     units = []
     for episode in episodes:

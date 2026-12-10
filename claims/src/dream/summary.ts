@@ -45,6 +45,24 @@ export function priceUsage(rows: ModelUsage[], prices: Prices): number | null {
   return total;
 }
 
+export interface TokenCount {
+  calls: number;
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+}
+
+export function countTokens(rows: ModelUsage[]): TokenCount {
+  const t = { calls: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+  for (const u of rows) {
+    t.calls += u.calls;
+    t.inputTokens += u.inputTokens;
+    t.outputTokens += u.outputTokens;
+  }
+  t.totalTokens = t.inputTokens + t.outputTokens;
+  return t;
+}
+
 export interface CostBreakdown {
   /** Filter + consolidation (the pipeline under test). */
   pipelineUsd: number | null;
@@ -57,13 +75,25 @@ export interface CostBreakdown {
   /** No row was judged (--no-judge). */
   judgeOff: boolean;
   missingPrices: string[];
+  /** Tokens behind the cost; judge is null when off or not recorded. */
+  tokens: {
+    filter: TokenCount;
+    consolidation: TokenCount;
+    pipeline: TokenCount;
+    judge: TokenCount | null;
+    total: TokenCount | null;
+    /** Session runs from before usage was recorded (their tokens are unknown). */
+    pipelineUnrecorded: number;
+  };
 }
 
 /** Prices every row of a run (all repeats) with the given prices. */
 export function priceRows(rows: DreamRun[], prices: Prices): CostBreakdown {
-  const pipeline = rows.flatMap((r) =>
-    r.dream ? [...r.dream.usage.filter, ...r.dream.usage.consolidation] : [],
-  );
+  // Rows from before usage tracking have no dream.usage: unknown, not zero.
+  const filter = rows.flatMap((r) => r.dream?.usage?.filter ?? []);
+  const consolidation = rows.flatMap((r) => r.dream?.usage?.consolidation ?? []);
+  const pipeline = [...filter, ...consolidation];
+  const pipelineUnrecorded = rows.filter((r) => r.dream && !r.dream.usage).length;
   const judged = rows.filter((r) => r.judge && !r.judge.synthetic && !r.judge.error);
   const judge = judged.flatMap((r) => (r.judge?.usage ? [r.judge.usage] : []));
   const judgeUnrecorded = judged.length - judge.length;
@@ -84,6 +114,14 @@ export function priceRows(rows: DreamRun[], prices: Prices): CostBreakdown {
     judgeUnrecorded,
     judgeOff: !judged.length,
     missingPrices,
+    tokens: {
+      filter: countTokens(filter),
+      consolidation: countTokens(consolidation),
+      pipeline: countTokens(pipeline),
+      judge: judged.length && !judgeUnrecorded ? countTokens(judge) : null,
+      total: judged.length && judgeUnrecorded ? null : countTokens([...pipeline, ...judge]),
+      pipelineUnrecorded,
+    },
   };
 }
 
@@ -96,6 +134,26 @@ export function formatCost(cost: CostBreakdown): string {
     `  judge                              ${cost.judgeOff ? "off" : cost.judgeUnrecorded ? "not recorded" : usd(cost.judgeUsd)}`,
     `  total                              ${usd(cost.totalUsd)}`,
   ];
+  const t = cost.tokens;
+  const n = Math.max(1, cost.sessions);
+  const num = (v: number) => Math.round(v).toLocaleString("en-US");
+  const tok = (x: TokenCount | null) =>
+    x
+      ? `${num(x.totalTokens).padStart(9)}  (${num(x.inputTokens)} in / ${num(x.outputTokens)} out, ${x.calls} calls)`
+      : "";
+  if (t.pipelineUnrecorded) {
+    lines.push(`Tokens: not recorded for ${t.pipelineUnrecorded} session run(s) (older results)`);
+  } else {
+    lines.push(
+      "Tokens (in + out):",
+      `  filter                             ${tok(t.filter)}`,
+      `  consolidation                      ${tok(t.consolidation)}`,
+      `  pipeline                           ${tok(t.pipeline)}`,
+      `  judge                              ${cost.judgeOff ? "off" : t.judge ? tok(t.judge) : "not recorded"}`,
+      `  total                              ${t.total ? tok(t.total) : "not recorded"}`,
+      `  pipeline per session               ${num(t.pipeline.totalTokens / n).padStart(9)}`,
+    );
+  }
   if (cost.missingPrices.length) {
     lines.push(
       `  missing prices: ${cost.missingPrices.join(", ")} (add them to extractor/pricing.toml)`,
@@ -147,6 +205,8 @@ export const DREAM_CATALOG: MetricSpec[] = [
         "Output tokens / session",
         "Filter + consolidation output tokens",
       ],
+      ["tokens_per_session", "Tokens / session", "Filter + consolidation tokens, in + out"],
+      ["judge_tokens_per_session", "Judge tokens / session", "LLM judge tokens, in + out"],
     ] as const
   ).map(
     ([key, label, description]): MetricSpec => ({
@@ -209,7 +269,7 @@ export function summarizeDreamRun(
   const dreams = rows.flatMap((r) => (r.dream ? [r.dream] : []));
   if (!dreams.length) return base;
   const m = dreams.map((d) => d.metrics);
-  const usage = dreams.map((d) => [...d.usage.filter, ...d.usage.consolidation]);
+  const usage = dreams.map((d) => [...(d.usage?.filter ?? []), ...(d.usage?.consolidation ?? [])]);
   const costs = usage.map((u) => priceUsage(u, prices));
   const sumTokens = (k: "inputTokens" | "outputTokens") =>
     mean(usage.map((u) => u.reduce((a, r) => a + r[k], 0)));
@@ -233,6 +293,14 @@ export function summarizeDreamRun(
     filter_calls_per_session: pick((x) => x.filterCalls),
     input_tokens_per_session: sumTokens("inputTokens"),
     output_tokens_per_session: sumTokens("outputTokens"),
+    tokens_per_session: mean(usage.map((u) => countTokens(u).totalTokens)),
+    judge_tokens_per_session: mean(
+      rows.flatMap((r) =>
+        r.judge?.usage && !r.judge.synthetic && !r.judge.error
+          ? [r.judge.usage.inputTokens + r.judge.usage.outputTokens]
+          : [],
+      ),
+    ),
     cost_usd_per_1k_sessions: costs.some((c) => c === null)
       ? null
       : (mean(costs as number[]) ?? 0) * 1000,

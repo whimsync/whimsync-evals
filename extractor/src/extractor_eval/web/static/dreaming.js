@@ -26,6 +26,24 @@ function fmtDream(key, v) {
   return pct(v);
 }
 
+/** Token counts read as whole numbers with separators: 12345.6 -> "12,346". */
+function fmtTok(v) {
+  if (v == null || Number.isNaN(v)) return "–";
+  return Math.round(v).toLocaleString();
+}
+
+/** "1,200 in / 300 out" for a token record, or "–". */
+function inOut(t) {
+  return t ? `${fmtTok(t.input_tokens)} in / ${fmtTok(t.output_tokens)} out` : "–";
+}
+
+/** Per-session pipeline tokens of a run, or null when older rows didn't record usage. */
+function pipelineTokensPerSession(cost) {
+  const t = cost?.tokens;
+  if (!t || t.pipeline_unrecorded) return null;
+  return t.per_session?.pipeline || null;
+}
+
 function fmtUsd(v) {
   if (v == null || Number.isNaN(v)) return "–";
   if (v === 0) return "$0";
@@ -1559,6 +1577,15 @@ async function viewDreamRuns(head) {
                 ),
                 h("th", { class: "num", title: "LLM judge calls (evaluation only)" }, "Judge $"),
                 h("th", { class: "num" }, "Total $"),
+                h(
+                  "th",
+                  {
+                    class: "num",
+                    title:
+                      "Filter + consolidation tokens per session (in + out). Hover a cell for the split.",
+                  },
+                  "Tokens",
+                ),
               ),
             ),
             h(
@@ -1606,6 +1633,7 @@ async function viewDreamRuns(head) {
                     return h("td", { class: "num" + (top ? " better" : "") }, fmtDream(key, v));
                   }),
                   costCells(r.cost),
+                  tokensCell(r.cost),
                 );
               }),
             ),
@@ -1651,12 +1679,124 @@ function costCells(cost) {
   ];
 }
 
+/** Pipeline tokens per session for the runs list; the split and judge tokens on hover. */
+function tokensCell(cost) {
+  const per = pipelineTokensPerSession(cost);
+  if (!per)
+    return h(
+      "td",
+      { class: "num muted", title: cost ? "This run predates token tracking" : "" },
+      cost ? "not recorded" : "–",
+    );
+  const judge = cost.tokens.per_session?.judge;
+  return h(
+    "td",
+    {
+      class: "num",
+      title:
+        `Pipeline per session: ${inOut(per)}` +
+        (judge ? `\nJudge per session: ${inOut(judge)}` : "\nJudge: off or not recorded"),
+    },
+    fmtTok(per.total_tokens),
+  );
+}
+
+/** Tokens card for a run: per step, per session and per model, next to what each cost. */
+function tokensCard(cost) {
+  const t = cost?.tokens;
+  if (!t) return null;
+  const unrecorded = t.pipeline_unrecorded > 0;
+  const judgeNote =
+    t.judge_status === "off" ? "off" : t.judge_status === "not_recorded" ? "not recorded" : null;
+  const cells = [
+    ["Filter", unrecorded ? null : t.filter, "Jev or LLM filter"],
+    ["Consolidation", unrecorded ? null : t.consolidation, "memory-writing LLM"],
+    ["Pipeline", unrecorded ? null : t.pipeline, "filter + consolidation"],
+    ["Judge", judgeNote ? null : t.judge, "evaluation only", judgeNote],
+    ["Total", unrecorded || t.judge_status === "not_recorded" ? null : t.total, "pipeline + judge"],
+    ["Per session", unrecorded ? null : t.per_session?.pipeline, "pipeline, what production uses"],
+  ];
+  const stepLabel = { filter: "Filter", consolidation: "Consolidation", judge: "Judge" };
+  return h(
+    "div",
+    { class: "card pad" },
+    h(
+      "div",
+      { class: "section-head" },
+      h("h3", {}, "Tokens"),
+      h("span", { class: "muted small" }, "in + out, from recorded usage"),
+    ),
+    h(
+      "div",
+      { class: "cost-grid" },
+      cells.map(([label, x, hint, note]) =>
+        h(
+          "div",
+          { class: "cost-cell" },
+          h("span", { class: "muted small" }, label),
+          h("b", {}, x ? fmtTok(x.total_tokens) : note || (unrecorded ? "not recorded" : "–")),
+          h("small", { class: "muted" }, x ? `${inOut(x)} · ${fmtTok(x.calls)} calls` : hint),
+          x ? h("small", { class: "muted" }, hint) : null,
+        ),
+      ),
+    ),
+    unrecorded
+      ? h(
+          "p",
+          { class: "warn-text small" },
+          `${t.pipeline_unrecorded} session run(s) predate token tracking, so pipeline totals are unknown.`,
+        )
+      : null,
+    t.by_model?.length
+      ? h(
+          "div",
+          { class: "table-wrap" },
+          h(
+            "table",
+            { class: "token-table" },
+            h(
+              "thead",
+              {},
+              h(
+                "tr",
+                {},
+                ["Step", "Model", "Calls", "Input", "Output", "Total", "Cost"].map((x, i) =>
+                  h("th", { class: i > 1 ? "num" : "" }, x),
+                ),
+              ),
+            ),
+            h(
+              "tbody",
+              {},
+              t.by_model.map((m) =>
+                h(
+                  "tr",
+                  {},
+                  h("td", {}, stepLabel[m.step] || m.step),
+                  h("td", {}, h("code", {}, m.model)),
+                  h("td", { class: "num" }, fmtTok(m.calls)),
+                  h("td", { class: "num" }, fmtTok(m.input_tokens)),
+                  h("td", { class: "num" }, fmtTok(m.output_tokens)),
+                  h("td", { class: "num" }, h("b", {}, fmtTok(m.total_tokens))),
+                  m.usd == null
+                    ? h(
+                        "td",
+                        { class: "num muted" },
+                        h("a", { href: "#/dreaming?tab=prices" }, "no price"),
+                      )
+                    : h("td", { class: "num" }, fmtUsd(m.usd)),
+                ),
+              ),
+            ),
+          ),
+        )
+      : null,
+  );
+}
+
 /** Cost card for a run: what production would pay vs what the evaluation cost. */
 function costBreakdown(cost) {
   if (!cost) return null;
-  const t = cost.tokens;
-  const tok = (x) =>
-    `${x.calls} calls · ${x.input_tokens.toLocaleString()} in / ${x.output_tokens.toLocaleString()} out tokens`;
   const judge =
     cost.judge_status === "off"
       ? "off"
@@ -1710,21 +1850,56 @@ function costBreakdown(cost) {
     h(
       "p",
       { class: "muted small" },
-      "Pipeline: ",
-      tok(t.pipeline),
-      t.judge.calls ? [h("br"), "Judge: ", tok(t.judge)] : null,
-      h("br"),
-      "Priced now from pricing.toml, so price edits apply to past runs.",
+      "Priced now from pricing.toml and the tokens below, so price edits apply to past runs.",
     ),
   );
 }
 
 // ---------- run detail ----------
 
+/** Tokens a result row used (same rules as dreaming.session_tokens in Python). */
+function rowTokens(r) {
+  const sum = (rows) => {
+    const t = { calls: 0, input_tokens: 0, output_tokens: 0 };
+    for (const u of rows) {
+      t.calls += u.calls || 0;
+      t.input_tokens += u.inputTokens || 0;
+      t.output_tokens += u.outputTokens || 0;
+    }
+    t.total_tokens = t.input_tokens + t.output_tokens;
+    return t;
+  };
+  const usage = r.dream?.usage;
+  return {
+    filter: usage ? sum(usage.filter || []) : null,
+    consolidation: usage ? sum(usage.consolidation || []) : null,
+    pipeline: usage ? sum([...(usage.filter || []), ...(usage.consolidation || [])]) : null,
+    judge: r.judge?.usage ? sum([r.judge.usage]) : null,
+  };
+}
+
+function meanTokens(list) {
+  const out = {};
+  for (const k of ["calls", "input_tokens", "output_tokens", "total_tokens"])
+    out[k] = list.reduce((a, t) => a + t[k], 0) / list.length;
+  return out;
+}
+
 function dreamSessionStats(data) {
   const stats = {};
   for (const r of data.results || []) {
-    const s = (stats[r.episodeId] ||= { f1: [], kept: [], noise: [], calls: [], errors: 0 });
+    const s = (stats[r.episodeId] ||= {
+      f1: [],
+      kept: [],
+      noise: [],
+      calls: [],
+      tokens: [],
+      judgeTokens: [],
+      errors: 0,
+    });
+    const tok = rowTokens(r);
+    if (tok.pipeline) s.tokens.push(tok.pipeline);
+    if (tok.judge) s.judgeTokens.push(tok.judge);
     if (r.error) s.errors++;
     if (r.metrics) s.f1.push(r.metrics.claims.f1);
     const m = r.dream?.metrics;
@@ -1743,6 +1918,8 @@ function dreamSessionStats(data) {
         kept: mean(s.kept),
         noise: mean(s.noise),
         calls: mean(s.calls),
+        tokens: s.tokens.length ? meanTokens(s.tokens) : null,
+        judgeTokens: s.judgeTokens.length ? meanTokens(s.judgeTokens) : null,
         errors: s.errors,
       },
     ]),
@@ -1871,9 +2048,19 @@ async function viewDreamRun(runId, d, params) {
           "Signal kept",
           "Noise dropped",
           "LLM calls",
+          "Tokens",
           "Judge issues",
           "",
-        ].map((x, i) => h("th", { class: i > 1 && i < 7 ? "num" : "" }, x)),
+        ].map((x, i) =>
+          h(
+            "th",
+            {
+              class: i > 1 && i < 8 ? "num" : "",
+              title: x === "Tokens" ? "Pipeline tokens (in + out), mean over repeats" : "",
+            },
+            x,
+          ),
+        ),
       ),
     ),
     h(
@@ -1901,6 +2088,18 @@ async function viewDreamRun(runId, d, params) {
           ),
           h("td", { class: "num" }, fmtDream("x", s.noise)),
           h("td", { class: "num" }, s.calls == null ? "–" : s.calls.toFixed(1)),
+          s.tokens
+            ? h(
+                "td",
+                {
+                  class: "num",
+                  title:
+                    `Pipeline: ${inOut(s.tokens)}` +
+                    (s.judgeTokens ? `\nJudge: ${inOut(s.judgeTokens)}` : ""),
+                },
+                fmtTok(s.tokens.total_tokens),
+              )
+            : h("td", { class: "num muted", title: "Not recorded" }, "–"),
           issuesCell(data, id),
           h("td", {}, n ? badge(`💬 ${n}`, "info") : null),
         );
@@ -1912,7 +2111,7 @@ async function viewDreamRun(runId, d, params) {
   mount(
     $app,
     header,
-    h("div", { class: "detail-top" }, diagram.el, costBreakdown(d.cost)),
+    h("div", { class: "detail-top" }, diagram.el, costBreakdown(d.cost), tokensCard(d.cost)),
     h(
       "div",
       { class: "two-col", style: "margin-top:14px" },
@@ -2018,9 +2217,9 @@ function dreamRunPane(e, r) {
   const targets = new Set((e.expected.mutations || []).map((m) => m.targetClaimId));
   const prior = Object.fromEntries((e.priorClaims || []).map((c) => [c.id, c]));
   const usage = [
-    ...(r.dream?.usage?.filter || []),
-    ...(r.dream?.usage?.consolidation || []),
-    ...(r.judge?.usage ? [{ ...r.judge.usage, model: `${r.judge.usage.model} (judge)` }] : []),
+    ...(r.dream?.usage?.filter || []).map((u) => ({ ...u, step: "Filter" })),
+    ...(r.dream?.usage?.consolidation || []).map((u) => ({ ...u, step: "Consolidation" })),
+    ...(r.judge?.usage ? [{ ...r.judge.usage, step: "Judge" }] : []),
   ];
   const m = r.dream?.metrics || {};
   return h(
@@ -2032,6 +2231,8 @@ function dreamRunPane(e, r) {
       `run ${r.run} · ${Math.round(r.latencyMs)} ms · claim F1 ${fmtDream("x", r.metrics?.claims?.f1)} · ${m.chunksToLlm ?? "?"}/${m.totalChunks ?? "?"} chunks to LLM · ${m.llmCalls ?? 0} LLM calls`,
     ),
     r.error ? h("div", { class: "notice" }, r.error) : null,
+    h("h3", {}, "Tokens"),
+    usageTable(usage, r),
     h("h3", {}, "Chunks"),
     chunkStrip(e, r),
     h("h3", {}, "Extraction units"),
@@ -2079,10 +2280,67 @@ function dreamRunPane(e, r) {
       badge(x.action, x.action === "noop" ? "" : "warn"),
       ` ${x.targetClaimId}${x.replacementContent ? " → " + x.replacementContent : ""}`,
     ]),
-    h("h3", {}, "Usage"),
-    claimList(
-      usage,
-      (u) => `${u.model}: ${u.calls} call(s), ${u.inputTokens} in / ${u.outputTokens} out tokens`,
+  );
+}
+
+/** Tokens per step and model for one session run, with a pipeline total row. */
+function usageTable(usage, r) {
+  if (!usage.length)
+    return h(
+      "p",
+      { class: "muted small" },
+      r.dream?.usage ? "No model calls." : "Not recorded (run predates token tracking).",
+    );
+  const t = rowTokens(r);
+  const row = (cells, cls) =>
+    h(
+      "tr",
+      { class: cls || "" },
+      cells.map((c, i) => h("td", { class: i > 1 ? "num" : "" }, c)),
+    );
+  return h(
+    "table",
+    { class: "token-table small" },
+    h(
+      "thead",
+      {},
+      h(
+        "tr",
+        {},
+        ["Step", "Model", "Calls", "Input", "Output", "Total"].map((x, i) =>
+          h("th", { class: i > 1 ? "num" : "" }, x),
+        ),
+      ),
+    ),
+    h(
+      "tbody",
+      {},
+      usage.map((u) =>
+        row([
+          u.step,
+          h("code", {}, u.model),
+          fmtTok(u.calls),
+          fmtTok(u.inputTokens),
+          fmtTok(u.outputTokens),
+          fmtTok((u.inputTokens || 0) + (u.outputTokens || 0)),
+        ]),
+      ),
+      t.pipeline
+        ? row(
+            [
+              h("b", {}, "Pipeline"),
+              "",
+              fmtTok(t.pipeline.calls),
+              fmtTok(t.pipeline.input_tokens),
+              fmtTok(t.pipeline.output_tokens),
+              h("b", {}, fmtTok(t.pipeline.total_tokens)),
+            ],
+            "total-row",
+          )
+        : null,
+      r.judge && !r.judge.usage && !r.judge.synthetic && !r.judge.error
+        ? row(["Judge", h("span", { class: "muted" }, "not recorded"), "", "", "", ""])
+        : null,
     ),
   );
 }

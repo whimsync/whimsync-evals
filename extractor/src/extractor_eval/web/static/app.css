@@ -3764,8 +3764,8 @@ button.linkish {
   overflow-wrap: anywhere;
 }
 .dream-config-cell {
-  min-width: 150px;
-  max-width: 190px;
+  min-width: 130px;
+  max-width: 165px;
 }
 .cost-grid {
   display: grid;
@@ -3784,6 +3784,13 @@ button.linkish {
 .cost-cell b {
   font-size: 18px;
   font-variant-numeric: tabular-nums;
+}
+.token-table td,
+.token-table th {
+  font-variant-numeric: tabular-nums;
+}
+.token-table .total-row td {
+  border-top: 1px solid var(--border);
 }
 .price-table input[type="text"] {
   width: 100%;

@@ -100,6 +100,7 @@ function fmt(key, v, unitOverride) {
   const unit = unitOverride || spec(key).unit;
   if (unit === "seconds") return v.toFixed(2) + "s";
   if (unit === "usd") return "$" + v.toFixed(4);
+  if (unit === "tokens") return Math.round(v).toLocaleString();
   if (unit === "count") return Number.isInteger(v) ? v.toLocaleString() : v.toFixed(1);
   if (unit === "score5") return v.toFixed(2);
   if (unit === "ms") return Math.round(v) + "ms";
