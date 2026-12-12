@@ -17,7 +17,7 @@ export const LONGMEMEVAL_URL =
   "https://huggingface.co/datasets/xiaowu0162/longmemeval/resolve/main/longmemeval_oracle";
 export const LONGMEMEVAL_LICENSE = "MIT";
 
-interface Curated {
+export interface Curated {
   questionId: string;
   topic: string;
   prior: { content: string; kind: ClaimKind };
@@ -106,7 +106,7 @@ interface LmeTurn {
   has_answer?: boolean;
 }
 
-interface LmeItem {
+export interface LmeItem {
   question_id: string;
   question_type: string;
   haystack_sessions: LmeTurn[][];

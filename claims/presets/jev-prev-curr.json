@@ -1,9 +1,0 @@
-{
-  "name": "jev-prev-curr",
-  "description": "Jev with a prev+curr window (no lookahead).",
-  "overrides": {
-    "filter": {
-      "window": "prev_curr"
-    }
-  }
-}

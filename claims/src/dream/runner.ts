@@ -15,6 +15,7 @@ import {
   runDreamPipeline,
 } from "@whimsync/worker/cognitive/consolidator";
 import type { DreamChunk } from "@whimsync/worker/cognitive/noiseGate";
+import type { JevCaller } from "@whimsync/worker/services/jevClient";
 import { executeStructuredExtraction } from "@whimsync/worker/services/llmService";
 import { classifyError, errorMessage, type RateLimiter, withRetry } from "../gemini";
 import { type ClaimJudge, judgeMetrics } from "../judge";
@@ -25,7 +26,8 @@ import { asEpisode, type DreamSession, SESSION_NOW } from "./sessions";
 
 export interface ChunkVerdict {
   index: number;
-  signal: boolean;
+  /** Null: unlabelled, not scored. */
+  signal: boolean | null;
   score: number | null;
   kept: boolean;
 }
@@ -35,8 +37,8 @@ export interface DreamMetrics {
   signalRecall: number | null;
   /** Noise chunks dropped before the LLM. */
   noiseDropRate: number | null;
-  /** Chunks with the right keep/drop decision. */
-  filterAccuracy: number;
+  /** Labelled chunks with the right keep/drop decision. */
+  filterAccuracy: number | null;
   /** Expected mutation targets present in some unit's candidates. */
   retrievalTargetRecall: number | null;
   /** Matched temporary/durable claims whose forgetAfter presence is right. */
@@ -76,16 +78,12 @@ export function mergeUnitResults(outcome: DreamOutcome): CognitiveExtractionResu
     memoryRelationships: [],
     entityRelationships: [],
     mutations: [],
-    evidence: [],
   };
   outcome.units.forEach((u, i) => {
     if (!u.result) return;
     const temp = new Set(u.result.claims.map((c) => c.tempId));
     const p = (id: string) => (temp.has(id) ? `u${i}_${id}` : id);
     merged.claims.push(...u.result.claims.map((c) => ({ ...c, tempId: p(c.tempId) })));
-    merged.evidence.push(
-      ...u.result.evidence.map((e) => ({ ...e, claimTempId: p(e.claimTempId) })),
-    );
     merged.entityRelationships.push(
       ...u.result.entityRelationships.map((e) => ({ ...e, sourceTempId: p(e.sourceTempId) })),
     );
@@ -96,7 +94,12 @@ export function mergeUnitResults(outcome: DreamOutcome): CognitiveExtractionResu
         targetIdOrTempId: p(r.targetIdOrTempId),
       })),
     );
-    merged.mutations.push(...u.result.mutations);
+    merged.mutations.push(
+      ...u.result.mutations.map((m) => ({
+        ...m,
+        replacementTempId: m.replacementTempId ? p(m.replacementTempId) : m.replacementTempId,
+      })),
+    );
   });
   return merged;
 }
@@ -126,7 +129,8 @@ export function scoreDream(
     return { index, signal: c.signal, score: d?.score ?? null, kept: d?.kept ?? true };
   });
   const signal = chunks.filter((c) => c.signal);
-  const noise = chunks.filter((c) => !c.signal);
+  const noise = chunks.filter((c) => c.signal === false);
+  const labelled = [...signal, ...noise];
   const candidateIds = new Set(outcome.units.flatMap((u) => u.candidates.map((c) => c.id)));
   const targets = session.expected.mutations.map((m) => m.targetClaimId);
   return {
@@ -134,7 +138,7 @@ export function scoreDream(
     metrics: {
       signalRecall: ratio(signal.filter((c) => c.kept).length, signal.length),
       noiseDropRate: ratio(noise.filter((c) => !c.kept).length, noise.length),
-      filterAccuracy: chunks.filter((c) => c.kept === c.signal).length / chunks.length,
+      filterAccuracy: ratio(labelled.filter((c) => c.kept === c.signal).length, labelled.length),
       retrievalTargetRecall: ratio(
         targets.filter((t) => candidateIds.has(t)).length,
         targets.length,
@@ -162,7 +166,18 @@ export interface DreamRunnerOptions {
   log?: (message: string) => void;
 }
 
+/** At threshold 0 Jev can't drop anything, so the no-filter baseline skips the calls. */
+export const isFilterOff = (config: DreamingConfig) => config.filter.threshold === 0;
+
+const keepAll: JevCaller = async (request) => ({
+  answers: Object.fromEntries(Object.keys(request.questions).map((k) => [k, 1])),
+  inputTokens: 0,
+  outputTokens: 0,
+  model: "none",
+});
+
 export function createDreamRunner(options: DreamRunnerOptions) {
+  const filterOff = isFilterOff(options.config);
   const embed = cachedEmbedder((texts) =>
     withRetry(() => options.embed(texts), { maxRetries: options.maxRetries }).then((r) => r.value),
   );
@@ -180,16 +195,18 @@ export function createDreamRunner(options: DreamRunnerOptions) {
       const baseExtract = options.deps?.extract;
       const { value: outcome, attempts } = await withRetry(
         async () => {
-          const outcome = await runDreamPipeline({ topic: session.topic, chunks }, options.config, {
+          const outcome = await runDreamPipeline({ chunks }, options.config, {
             ...options.deps,
+            ...(filterOff && { jev: keepAll }),
             now: SESSION_NOW,
-            retrieve: (_unit, text) => retrieve(text),
+            retrieve: (unit) => retrieve(unit.chunks.map((c) => c.text)),
             extract: async (text, candidates, extractOptions) => {
               // Pace every consolidation call against the model's RPM.
               await options.limiter?.acquire();
               return (baseExtract ?? executeStructuredExtraction)(text, candidates, extractOptions);
             },
           });
+          if (filterOff) outcome.filter.usage = [];
           // Retry the whole session when a unit hit a transient model error.
           const transient = outcome.units.find(
             (u) => u.error && classifyError(u.error) === "transient",

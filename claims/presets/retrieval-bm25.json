@@ -1,9 +1,0 @@
-{
-  "name": "retrieval-bm25",
-  "description": "BM25-only prior claim retrieval.",
-  "overrides": {
-    "retrieval": {
-      "strategy": "bm25"
-    }
-  }
-}

@@ -1,9 +1,0 @@
-{
-  "name": "retrieval-vector",
-  "description": "Vector-only prior claim retrieval.",
-  "overrides": {
-    "retrieval": {
-      "strategy": "vector"
-    }
-  }
-}

@@ -6,6 +6,7 @@ import {
   mergeDreamingConfig,
 } from "@whimsync/core";
 import { buildVariants } from "../dream";
+import { MAX_CHUNK_CHARS, packMessages, splitText } from "../import/long";
 import {
   describeConfig,
   expandSweeps,
@@ -13,7 +14,7 @@ import {
   overridesFromAssignments,
 } from "../src/dream/options";
 import { createSessionRetriever } from "../src/dream/retriever";
-import { createDreamRunner, type DreamRun } from "../src/dream/runner";
+import { createDreamRunner, type DreamRun, scoreDream } from "../src/dream/runner";
 import { type DreamSession, loadAllSessions, validateSession } from "../src/dream/sessions";
 import { formatCost, priceRows, priceUsage, summarizeDreamRun } from "../src/dream/summary";
 
@@ -68,6 +69,38 @@ describe("fixtures and presets", () => {
     };
     expect(validateSession(bad).join()).toContain("not a prior claim id");
   });
+
+  test("long sessions are big enough to exercise batching and retrieval", () => {
+    const long = loadAllSessions(join(SUITE, "fixtures", "sessions")).filter((s) =>
+      s.tags.includes("long"),
+    );
+    expect(long).toHaveLength(23);
+    for (const s of long) {
+      const size = s.chunks.reduce((a, c) => a + c.text.length, 0);
+      expect(size).toBeGreaterThan(19_000);
+      expect(s.chunks.length).toBeGreaterThan(15);
+      expect(s.chunks.every((c) => c.text.length <= MAX_CHUNK_CHARS)).toBe(true);
+      expect(s.priorClaims.length).toBeGreaterThan(DEFAULT_DREAMING_CONFIG.retrieval.topK * 5);
+      expect(s.chunks.some((c) => c.signal === true)).toBe(true);
+      // The short sets keep their own tags, so old results stay comparable.
+      expect(s.tags.some((t) => ["hf", "hf-min", "min"].includes(t))).toBe(false);
+    }
+    expect(long.flatMap((s) => s.expected.mutations)).toHaveLength(24);
+  });
+
+  test("packMessages fills chunks, overlaps short messages and combines labels", () => {
+    const msg = (length: number, signal: boolean | null) => ({ text: "x".repeat(length), signal });
+    const packed = packMessages([msg(1000, null), msg(50, false), msg(600, false), msg(580, true)]);
+    expect(packed.map((c) => c.text.length)).toEqual([1051, 651, 580]);
+    expect(packed.map((c) => c.signal)).toEqual([null, false, true]);
+  });
+
+  test("splitText keeps every word and respects the limit", () => {
+    const text = `${"One sentence here. ".repeat(20)}\n\n${"word ".repeat(100)}${"x".repeat(130)}`;
+    const pieces = splitText(text, 60);
+    expect(pieces.every((p) => p.length > 0 && p.length <= 60)).toBe(true);
+    expect(pieces.join("").replace(/\s/g, "")).toBe(text.replace(/\s/g, ""));
+  });
 });
 
 describe("options", () => {
@@ -78,12 +111,12 @@ describe("options", () => {
       filter: { threshold: 0.5 },
       context: { attachPrevChunk: false },
     });
-    expect(() => overridesFromAssignments(["filter.strategy=magic"])).toThrow();
+    expect(() => overridesFromAssignments(["retrieval.strategy=magic"])).toThrow();
     expect(() => overridesFromAssignments(["nope.x=1"])).toThrow("Unknown option");
   });
 
   test("sweeps expand to the cartesian product", () => {
-    expect(expandSweeps(["filter.strategy=none,jev", "retrieval.topK=5,15"])).toHaveLength(4);
+    expect(expandSweeps(["filter.threshold=0,0.35", "retrieval.topK=5,15"])).toHaveLength(4);
     expect(expandSweeps([])).toEqual([[]]);
   });
 
@@ -91,7 +124,7 @@ describe("options", () => {
     const presets = loadPresets(join(SUITE, "presets"));
     const variants = buildVariants(
       {
-        presetNames: ["baseline-no-filter", "llm-filter"],
+        presetNames: ["baseline-no-filter", "small-units"],
         sweeps: ["retrieval.topK=5,10"],
         sets: ["consolidation.promptVariant=strict"],
       },
@@ -99,10 +132,11 @@ describe("options", () => {
       DEFAULT_DREAMING_CONFIG,
     );
     expect(variants).toHaveLength(4);
-    expect(variants[0]?.config.filter.strategy).toBe("none");
+    expect(variants[0]?.config.filter.threshold).toBe(0);
+    expect(variants[2]?.config.context.maxGroupChunks).toBe(10);
     expect(variants.every((v) => v.config.consolidation.promptVariant === "strict")).toBe(true);
     expect(describeConfig(variants[0]?.config ?? DEFAULT_DREAMING_CONFIG)).toContain(
-      "filter.strategy=none",
+      "filter.threshold=0",
     );
   });
 });
@@ -114,18 +148,19 @@ describe("retriever", () => {
       { strategy: "hybrid_recent", topK: 1, recentK: 1, rrfK: 60 },
       fakeEmbed,
     );
-    const ids = (await retrieve("tea")).map((c) => c.id);
+    const ids = (await retrieve(["tea"])).map((c) => c.id);
     expect(ids).not.toContain("m3");
     expect(ids).toContain("m1");
   });
 
-  test("bm25 finds exact terms", async () => {
+  test("a keyword match in any chunk of the unit ranks first", async () => {
     const retrieve = createSessionRetriever(
       session,
-      { strategy: "bm25", topK: 5, recentK: 0, rrfK: 60 },
+      { strategy: "hybrid", topK: 1, recentK: 0, rrfK: 60 },
       fakeEmbed,
     );
-    expect((await retrieve("Mongo ledger")).map((c) => c.id)).toEqual(["m1"]);
+    const ids = (await retrieve(["Anything new?", "The Mongo ledger"])).map((c) => c.id);
+    expect(ids).toEqual(["m1"]);
   });
 });
 
@@ -140,16 +175,18 @@ describe("dream runner", () => {
         categories: [],
         occurredAt: null,
         forgetAfter: null,
+        evidence: [{ chunkIndex: 2, excerpt: "ACID matters" }],
       },
     ],
     memoryRelationships: [],
     entityRelationships: [],
-    mutations: [{ targetClaimId: "m1", action: "update", reason: "switched" }],
-    evidence: [{ claimTempId: "c1", excerpt: "ACID matters" }],
+    mutations: [
+      { targetClaimId: "m1", action: "update", replacementTempId: "c1", reason: "switched" },
+    ],
   };
   const jev = async (req: { questions: Record<string, unknown> }) => ({
     answers: Object.fromEntries(
-      Object.keys(req.questions).map((k) => [k, k === "c1" || k === "c2" ? 0.9 : 0.05]),
+      Object.keys(req.questions).map((k) => [k, k === "chunk_1" || k === "chunk_2" ? 0.9 : 0.05]),
     ),
     inputTokens: 1000,
     outputTokens: 0,
@@ -183,6 +220,8 @@ describe("dream runner", () => {
     expect(row.error).toBeUndefined();
     expect(row.metrics?.claims.f1).toBe(1);
     expect(row.metrics?.mutationAccuracy).toBe(1);
+    expect(row.metrics?.evidenceValidity).toBe(1);
+    expect(row.metrics?.referentialIntegrity).toBe(1);
     const d = row.dream?.metrics;
     expect(d?.signalRecall).toBe(1);
     expect(d?.noiseDropRate).toBe(1);
@@ -191,8 +230,28 @@ describe("dream runner", () => {
     expect(row.dream?.units[0]?.prevContextIndex).toBe(0);
   });
 
+  test("unlabelled chunks are not scored", () => {
+    const chunks = [true, false, null, null].map((signal, i) => ({ text: `c${i}`, signal }));
+    const decisions = [true, true, false, true].map((kept, i) => ({
+      chunkId: String(i),
+      score: null,
+      kept,
+    }));
+    const { metrics } = scoreDream(
+      { ...session, chunks },
+      { filter: { decisions, usage: [], errors: [], latencyMs: 0 }, units: [], latencyMs: 0 },
+      ["0", "1", "2", "3"],
+    );
+    expect(metrics.signalRecall).toBe(1);
+    expect(metrics.noiseDropRate).toBe(0);
+    expect(metrics.filterAccuracy).toBe(0.5);
+    expect(metrics.chunksToLlm).toBe(3);
+  });
+
   test("no filter sends every chunk", async () => {
-    const row = await run({ filter: { strategy: "none" } });
+    const row = await run({ filter: { threshold: 0 } });
+    expect(row.dream?.metrics.filterCalls).toBe(0);
+    expect(row.dream?.usage.filter).toEqual([]);
     expect(row.dream?.metrics.chunksToLlm).toBe(4);
     expect(row.dream?.metrics.noiseDropRate).toBe(0);
   });

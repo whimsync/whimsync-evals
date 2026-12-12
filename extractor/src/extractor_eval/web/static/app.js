@@ -2589,7 +2589,7 @@ function claimsPrediction(r) {
     h("h3", {}, "Mutations"),
     claimList(res.mutations, (m) => [
       badge(m.action, m.action === "noop" ? "" : "warn"),
-      ` ${m.targetClaimId}${m.replacementContent ? " → " + m.replacementContent : ""}`,
+      ` ${m.targetClaimId}${replacementText(m, res.claims)}`,
     ]),
   );
 }

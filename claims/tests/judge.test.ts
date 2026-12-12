@@ -36,8 +36,8 @@ const result = (claims: string[], triples = 0): CognitiveExtractionResult =>
       kind: "preference",
       confidence: 1,
       categories: [],
+      evidence: [],
     })),
-    evidence: [],
     entityRelationships: Array.from({ length: triples }, (_, i) => ({
       sourceTempId: "c0",
       subject: "User",

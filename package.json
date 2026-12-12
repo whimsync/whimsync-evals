@@ -9,6 +9,7 @@
     "claims": "bun --env-file=.env claims/run.ts",
     "dream": "bun --env-file=.env claims/dream.ts",
     "dream:min": "bun --env-file=.env claims/dream.ts --tags min --no-judge --label min",
+    "dream:long": "bun --env-file=.env claims/dream.ts --tags long --no-judge --label long",
     "dream:import": "bun claims/import/run.ts",
     "dream:jev-check": "bun --env-file=.env claims/jev-check.ts",
     "dream:list": "bun claims/dream.ts --list",

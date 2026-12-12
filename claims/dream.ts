@@ -3,8 +3,8 @@
  * session fixtures under one or more pipeline configurations.
  *
  *   bun run dream -- --preset baseline-no-filter,jev-default --runs 2
- *   bun run dream -- --set filter.strategy=llm --set retrieval.topK=10
- *   bun run dream -- --sweep filter.strategy=none,jev,llm --sweep filter.threshold=0.2,0.35
+ *   bun run dream -- --set filter.threshold=0.5 --set retrieval.topK=10
+ *   bun run dream -- --sweep filter.threshold=0,0.2,0.35 --sweep context.maxGroupChunks=10,25
  *   bun run dream -- --list            # presets, options and sessions
  *   bun run dream -- --dry-run ...     # print resolved configs, no API calls
  *
@@ -32,7 +32,7 @@ import {
   overridesFromAssignments,
   type Preset,
 } from "./src/dream/options";
-import { createDreamRunner, type DreamRun } from "./src/dream/runner";
+import { createDreamRunner, type DreamRun, isFilterOff } from "./src/dream/runner";
 import { loadAllSessions, selectSessions } from "./src/dream/sessions";
 import {
   DREAM_CATALOG,
@@ -171,16 +171,7 @@ export function buildVariants(
 
 function missingEnv(variants: Variant[], judge: boolean): string[] {
   const need = new Set(["GEMINI_API_KEY", "EMBEDDING_MODEL"]);
-  for (const v of variants) {
-    if (v.config.filter.strategy === "jev") {
-      if (v.config.filter.jevProvider === "aiml") need.add("AIML_API_KEY");
-      else if (v.config.filter.jevProvider === "typesafe") need.add("TYPESAFE_API_KEY");
-      else {
-        need.add("CLOUDFLARE_ACCOUNT_ID");
-        need.add("CLOUDFLARE_API_TOKEN");
-      }
-    }
-  }
+  if (variants.some((v) => !isFilterOff(v.config))) need.add("TYPESAFE_API_KEY");
   if (judge) need.add("GEMINI_API_KEY");
   return [...need].filter((k) => !process.env[k]);
 }
@@ -218,6 +209,9 @@ function describe(cli: Cli, presets: Preset[]) {
       topic: s.topic,
       chunks: s.chunks.length,
       signal: s.chunks.filter((c) => c.signal).length,
+      noise: s.chunks.filter((c) => c.signal === false).length,
+      chars: s.chunks.reduce((a, c) => a + c.text.length, 0),
+      priorClaims: s.priorClaims.length,
     })),
     tags: [...new Set(sessions.flatMap((s) => s.tags))].sort(),
   };
@@ -379,7 +373,9 @@ async function main(): Promise<number> {
     }
     console.log(`\nSessions (${d.sessions.length}):`);
     for (const s of d.sessions)
-      console.log(`  ${s.id.padEnd(30)} ${s.signal}/${s.chunks} signal  [${s.tags.join(", ")}]`);
+      console.log(
+        `  ${s.id.padEnd(30)} ${s.signal}/${s.chunks} signal, ${s.priorClaims} priors  [${s.tags.join(", ")}]`,
+      );
     return 0;
   }
 

@@ -7,20 +7,16 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  CONSOLIDATION_GROUPINGS,
   DEFAULT_DREAMING_CONFIG,
   type DreamingConfig,
   type DreamingConfigOverrides,
-  FILTER_STRATEGIES,
-  FILTER_WINDOWS,
-  JEV_PROVIDERS,
   mergeDreamingConfig,
   PROMPT_VARIANTS,
   RETRIEVAL_STRATEGIES,
 } from "@whimsync/core";
 
 export interface OptionField {
-  /** Dotted path into DreamingConfig, e.g. "filter.strategy". */
+  /** Dotted path into DreamingConfig, e.g. "filter.threshold". */
   path: string;
   step: "4a filter" | "4b context" | "4c retrieval" | "4d consolidation";
   label: string;
@@ -36,14 +32,6 @@ export interface OptionField {
 
 export const OPTION_FIELDS: OptionField[] = [
   {
-    path: "filter.strategy",
-    step: "4a filter",
-    label: "Filter",
-    type: "enum",
-    options: FILTER_STRATEGIES,
-    help: "none: send every chunk to the LLM. jev: Jev noul score per chunk. llm: Gemini scores each chunk.",
-  },
-  {
     path: "filter.threshold",
     step: "4a filter",
     label: "Keep threshold",
@@ -51,17 +39,7 @@ export const OPTION_FIELDS: OptionField[] = [
     min: 0,
     max: 1,
     stepSize: 0.05,
-    help: "Chunks scoring below this are dropped.",
-    when: { path: "filter.strategy", in: ["jev", "llm"] },
-  },
-  {
-    path: "filter.window",
-    step: "4a filter",
-    label: "Window",
-    type: "enum",
-    options: FILTER_WINDOWS,
-    help: "Neighbouring chunks the filter reads around each scored chunk.",
-    when: { path: "filter.strategy", in: ["jev", "llm"] },
+    help: "Chunks Jev scores below this are dropped. 0 turns the filter off (Jev is not called).",
   },
   {
     path: "filter.batchSize",
@@ -70,8 +48,7 @@ export const OPTION_FIELDS: OptionField[] = [
     type: "integer",
     min: 1,
     max: 64,
-    help: "Chunks scored per filter request.",
-    when: { path: "filter.strategy", in: ["jev", "llm"] },
+    help: "Chunks scored per Jev request.",
   },
   {
     path: "filter.timeoutMs",
@@ -80,7 +57,6 @@ export const OPTION_FIELDS: OptionField[] = [
     type: "integer",
     min: 100,
     help: "Per-request timeout before failing open.",
-    when: { path: "filter.strategy", in: ["jev", "llm"] },
   },
   {
     path: "filter.failOpen",
@@ -88,39 +64,22 @@ export const OPTION_FIELDS: OptionField[] = [
     label: "Fail open",
     type: "boolean",
     help: "Keep a batch's chunks when the filter errors or times out.",
-    when: { path: "filter.strategy", in: ["jev", "llm"] },
   },
   {
-    path: "filter.jevProvider",
+    path: "filter.concurrency",
     step: "4a filter",
-    label: "Jev provider",
-    type: "enum",
-    options: JEV_PROVIDERS,
-    help: "cloudflare needs CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN; aiml needs AIML_API_KEY; typesafe (TypeSafe direct) needs TYPESAFE_API_KEY.",
-    when: { path: "filter.strategy", in: ["jev"] },
+    label: "Concurrency",
+    type: "integer",
+    min: 1,
+    max: 32,
+    help: "Jev requests in flight at once.",
   },
   {
     path: "filter.jevModel",
     step: "4a filter",
     label: "Jev model",
     type: "string",
-    help: "Pinned Jev build.",
-    when: { path: "filter.strategy", in: ["jev"] },
-  },
-  {
-    path: "filter.llmModel",
-    step: "4a filter",
-    label: "Filter LLM",
-    type: "string",
-    help: "Gemini model for the llm filter.",
-    when: { path: "filter.strategy", in: ["llm"] },
-  },
-  {
-    path: "context.includeTopic",
-    step: "4b context",
-    label: "Include topic",
-    type: "boolean",
-    help: "Send the source title with each extraction unit.",
+    help: "Jev build, e.g. jev-latest.",
   },
   {
     path: "context.attachPrevChunk",
@@ -130,12 +89,13 @@ export const OPTION_FIELDS: OptionField[] = [
     help: "Attach a filtered predecessor so references like 'the first one' resolve.",
   },
   {
-    path: "context.maxGroupTokens",
+    path: "context.maxGroupChunks",
     step: "4b context",
-    label: "Max unit tokens",
+    label: "Max chunks per call",
     type: "integer",
-    min: 100,
-    help: "Contiguous kept chunks are grouped up to this size (batch grouping).",
+    min: 1,
+    max: 64,
+    help: "Kept chunks grouped into one consolidation call (1 = one call per chunk).",
   },
   {
     path: "retrieval.strategy",
@@ -143,7 +103,7 @@ export const OPTION_FIELDS: OptionField[] = [
     label: "Retrieval",
     type: "enum",
     options: RETRIEVAL_STRATEGIES,
-    help: "Prior claims shown to the LLM: vector, BM25, both (hybrid), or both plus recent same-source claims.",
+    help: "Prior claims shown to the LLM: vector + BM25 (hybrid), or that plus recent same-source claims.",
   },
   {
     path: "retrieval.topK",
@@ -152,8 +112,7 @@ export const OPTION_FIELDS: OptionField[] = [
     type: "integer",
     min: 0,
     max: 100,
-    help: "Candidate prior claims per unit.",
-    when: { path: "retrieval.strategy", in: ["vector", "bm25", "hybrid", "hybrid_recent"] },
+    help: "Candidate prior claims per call. 0 shows none.",
   },
   {
     path: "retrieval.recentK",
@@ -172,7 +131,6 @@ export const OPTION_FIELDS: OptionField[] = [
     type: "integer",
     min: 1,
     help: "Reciprocal-rank-fusion constant.",
-    when: { path: "retrieval.strategy", in: ["hybrid", "hybrid_recent"] },
   },
   {
     path: "consolidation.model",
@@ -180,14 +138,6 @@ export const OPTION_FIELDS: OptionField[] = [
     label: "Model",
     type: "string",
     help: "Gemini model for the single structured extraction call.",
-  },
-  {
-    path: "consolidation.grouping",
-    step: "4d consolidation",
-    label: "Grouping",
-    type: "enum",
-    options: CONSOLIDATION_GROUPINGS,
-    help: "batch: one call per contiguous group of kept chunks. per_chunk: one call per chunk.",
   },
   {
     path: "consolidation.promptVariant",
@@ -269,7 +219,7 @@ export function getPath(source: unknown, path: string): unknown {
     .reduce<unknown>((node, key) => (node as Record<string, unknown>)?.[key], source);
 }
 
-/** `["filter.strategy=llm", ...]` -> overrides object. */
+/** `["filter.threshold=0.5", ...]` -> overrides object. */
 export function overridesFromAssignments(assignments: string[]): DreamingConfigOverrides {
   const out: Record<string, unknown> = {};
   for (const a of assignments) {
@@ -282,7 +232,7 @@ export function overridesFromAssignments(assignments: string[]): DreamingConfigO
 }
 
 /**
- * Cartesian product of sweeps: `["filter.strategy=none,jev", "retrieval.topK=5,15"]`
+ * Cartesian product of sweeps: `["filter.threshold=0,0.35", "retrieval.topK=5,15"]`
  * -> 4 assignment lists. No sweeps -> one empty list.
  */
 export function expandSweeps(sweeps: string[]): string[][] {

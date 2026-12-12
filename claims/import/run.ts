@@ -1,19 +1,22 @@
 /**
  * Imports public conversational-memory datasets as dreaming sessions.
  *
- *   bun run dream:import                     # LoCoMo + LongMemEval -> claims/fixtures/sessions/hf-*.json
+ *   bun run dream:import                     # LoCoMo + LongMemEval -> claims/fixtures/sessions/{hf,long}-*.json
  *   bun run dream:import -- --locomo 12      # number of LoCoMo windows (default 10)
+ *   bun run dream:import -- --sittings 12    # sittings per long LoCoMo chat (default 8)
  *   bun run dream:import -- --refresh        # re-download instead of using claims/.cache
  *
  * Downloads are cached in claims/.cache (gitignored). Output sessions carry a
  * `source` (dataset, licence, reference) and the tag `hf`; the smallest
- * balanced subset is also tagged `hf-min`.
+ * balanced subset is also tagged `hf-min`. The production-sized sessions (see
+ * long.ts) are tagged `long` instead, so the two sets never mix by tag.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { type DreamSession, validateSession } from "../src/dream/sessions";
 import { LOCOMO_URL, locomoCandidates, selectLocomo } from "./locomo";
+import { longChatSessions, longTranscriptSessions, longUpdateSessions } from "./long";
 import { LONGMEMEVAL_URL, longMemEvalSessions } from "./longmemeval";
 
 const SUITE_DIR = join(import.meta.dir, "..");
@@ -52,6 +55,7 @@ async function main() {
   const { values } = parseArgs({
     options: {
       locomo: { type: "string", default: "10" },
+      sittings: { type: "string", default: "8" },
       refresh: { type: "boolean", default: false },
     },
   });
@@ -62,6 +66,12 @@ async function main() {
 
   const lme = (await cached(LONGMEMEVAL_URL, "longmemeval_oracle.json", values.refresh)) as never[];
   write("hf-longmemeval.json", tagMin(longMemEvalSessions(lme)));
+
+  const sittings = Number(values.sittings);
+  if (!Number.isInteger(sittings) || sittings < 1) throw new Error("--sittings must be >= 1");
+  write("long-chat.json", longChatSessions(locomoData, sittings));
+  write("long-transcript.json", longTranscriptSessions(locomoData, sittings));
+  write("long-updates.json", longUpdateSessions(lme, locomoData));
 }
 
 await main();

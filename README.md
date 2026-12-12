@@ -6,7 +6,7 @@ Evaluation harnesses for [whimsync](https://github.com/whimsync/whimsync), plus 
 |---|---|---|---|
 | **Document parser** (`extractor/`) | PDF → Markdown quality, routing, links and cost of the `balanced` / `max` tiers, run in Docker | `extractor-eval` (Python, `uv`) | `extractor/dataset.json` + `extractor/cases/` |
 | **Claim extractor** (`claims/`) | Claims, entities, mutations and evidence from the single Gemini extraction call | `claims/run.ts` (TypeScript, Bun) | `claims/fixtures/episodes/*.json` |
-| **Dreaming** (`claims/dream.ts`) | The Stage 4 pipeline (filter → context → retrieval → consolidation) under any configuration: no filter vs Jev vs LLM filter, retrieval strategies, grouping, prompts, models | `bun run dream` (CLI) or the **Dreaming** page in `bun run ui` | `claims/fixtures/sessions/*.json` + `claims/presets/*.json` |
+| **Dreaming** (`claims/dream.ts`) | The Stage 4 pipeline (filter → context → retrieval → consolidation) under any configuration: no filter vs Jev, chunks per call, retrieval strategies, prompts, models | `bun run dream` (CLI) or the **Dreaming** page in `bun run ui` | `claims/fixtures/sessions/*.json` + `claims/presets/*.json` |
 
 - [docs/running.md](docs/running.md): step-by-step guide to setup, building a dataset, running, reading and comparing results
 - [docs/framework.md](docs/framework.md): what the parser evaluation measures, how runs and scoring work, how to read and manage results
@@ -137,12 +137,12 @@ An LLM judge (`claims/src/judge.ts`) also labels every predicted claim as `match
 
 ```bash
 bun run dream:list                                                  # presets, options, sessions
-bun run dream -- --preset baseline-no-filter,jev-default,llm-filter --runs 3 --rpm 12
-bun run dream -- --sweep filter.strategy=none,jev,llm --sweep retrieval.strategy=vector,hybrid_recent
+bun run dream -- --preset baseline-no-filter,jev-default,small-units --runs 3 --rpm 12
+bun run dream -- --sweep filter.threshold=0,0.35 --sweep retrieval.strategy=hybrid,hybrid_recent
 bun run dream -- --preset jev-default --set filter.threshold=0.5 --dry-run   # show the config only
 ```
 
-Runs whimsync's `runDreamPipeline` with an in-memory retriever over session fixtures. Each configuration (preset × sweep, then `--set`) writes one grouped results file next to the claims results, so the UI and `compare` handle it. On top of the claim metrics it reports the filter's signal recall and noise drop, retrieval target recall, `forgetAfter` accuracy, calls, tokens and cost. The Jev filter needs `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN` or `JEV_PROVIDER=aiml` + `AIML_API_KEY`. See [docs/dreaming.md](docs/dreaming.md).
+Runs whimsync's `runDreamPipeline` with an in-memory retriever over session fixtures. Each configuration (preset × sweep, then `--set`) writes one grouped results file next to the claims results, so the UI and `compare` handle it. On top of the claim metrics it reports the filter's signal recall and noise drop, retrieval target recall, `forgetAfter` accuracy, calls, tokens and cost. The Jev filter needs `TYPESAFE_API_KEY`. See [docs/dreaming.md](docs/dreaming.md).
 
 ## Tests
 

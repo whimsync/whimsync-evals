@@ -1,9 +1,8 @@
 {
   "name": "no-context-prep",
-  "description": "Jev filter without topic or read-only previous chunk.",
+  "description": "Jev filter without the read-only previous chunk.",
   "overrides": {
     "context": {
-      "includeTopic": false,
       "attachPrevChunk": false
     }
   }

@@ -2,7 +2,7 @@
  * Dreaming session fixtures (`claims/fixtures/sessions/*.json`).
  *
  * A session is one source's pending chunks at consolidation time: a topic,
- * ordered chunks labelled signal/noise (ground truth for the Step 4a filter),
+ * ordered chunks labelled signal/noise/unknown (ground truth for the Step 4a filter),
  * a pool of prior active claims to retrieve from (Step 4c), and the claims,
  * entities and mutations the whole batch should produce (Step 4d).
  */
@@ -14,8 +14,11 @@ import type { BenchEpisode, ExpectedEntity, ExpectedMutation } from "../metrics"
 
 export interface SessionChunk {
   text: string;
-  /** True when the chunk holds something worth remembering (or needed context). */
-  signal: boolean;
+  /**
+   * True when the chunk holds something worth remembering (or needed context),
+   * false when it is noise, null when nobody can say (left out of the filter metrics).
+   */
+  signal: boolean | null;
 }
 
 export interface PriorClaim {
@@ -70,7 +73,9 @@ export function validateSession(raw: unknown): string[] {
   if (!Array.isArray(s.chunks) || !s.chunks.length) errors.push("chunks must be a non-empty array");
   (s.chunks ?? []).forEach((c, i) => {
     if (!isString(c?.text)) errors.push(`chunks[${i}].text is required`);
-    if (typeof c?.signal !== "boolean") errors.push(`chunks[${i}].signal must be a boolean`);
+    if (c?.signal !== null && typeof c?.signal !== "boolean") {
+      errors.push(`chunks[${i}].signal must be a boolean or null`);
+    }
   });
   const ids = new Set<string>();
   if (!Array.isArray(s.priorClaims)) errors.push("priorClaims must be an array");

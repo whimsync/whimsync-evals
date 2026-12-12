@@ -1,5 +1,5 @@
 {
   "name": "jev-default",
-  "description": "Plan default: Jev noul, prev+curr+next, threshold 0.35, hybrid+recent retrieval.",
+  "description": "Core's defaults: Jev at 0.35, up to 25 chunks per call, hybrid+recent retrieval.",
   "overrides": {}
 }

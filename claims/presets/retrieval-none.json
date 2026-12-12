@@ -3,7 +3,7 @@
   "description": "No prior claims shown to the LLM (mutations impossible).",
   "overrides": {
     "retrieval": {
-      "strategy": "none"
+      "topK": 0
     }
   }
 }

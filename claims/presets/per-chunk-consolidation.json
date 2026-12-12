@@ -2,8 +2,8 @@
   "name": "per-chunk-consolidation",
   "description": "One consolidation call per kept chunk.",
   "overrides": {
-    "consolidation": {
-      "grouping": "per_chunk"
+    "context": {
+      "maxGroupChunks": 1
     }
   }
 }

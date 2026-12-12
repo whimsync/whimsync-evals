@@ -168,7 +168,12 @@ export const DREAM_CATALOG: MetricSpec[] = [
     [
       ["filter_signal_recall", "Signal kept", "higher", "Signal chunks that reached the LLM"],
       ["filter_noise_drop_rate", "Noise dropped", "higher", "Noise chunks dropped before the LLM"],
-      ["filter_accuracy", "Filter accuracy", "higher", "Chunks with the right keep/drop decision"],
+      [
+        "filter_accuracy",
+        "Filter accuracy",
+        "higher",
+        "Labelled chunks with the right keep/drop decision",
+      ],
       [
         "retrieval_target_recall",
         "Retrieval target recall",

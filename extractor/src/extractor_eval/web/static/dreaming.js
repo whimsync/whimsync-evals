@@ -72,7 +72,14 @@ function deepMerge(base, over) {
 
 // ---------- pipeline diagram ----------
 
+// Runs from before core dropped the none/llm filters store `filter.strategy`,
+// `context.includeTopic`, `context.maxGroupTokens` and `consolidation.grouping`;
+// newer ones don't. Labels below read both.
 const FILTER_NAMES = { none: "None", jev: "Jev", llm: "LLM" };
+/** Threshold 0 keeps everything, so the CLI skips Jev: that is "no filter". */
+const filterStrategy = (f) => f?.strategy || (f?.threshold === 0 ? "none" : "jev");
+/** Top K 0 shows no prior claims. */
+const retrievalStrategy = (r) => (r?.topK === 0 ? "none" : r?.strategy);
 const WINDOW_NAMES = {
   curr: "chunk only",
   prev_curr: "prev + chunk",
@@ -95,25 +102,37 @@ function stepLabels(c) {
   const x = c.context || {};
   const r = c.retrieval || {};
   const d = c.consolidation || {};
+  const filter = filterStrategy(f);
+  const retrieval = retrievalStrategy(r);
   const filterDetail =
-    f.strategy === "none"
+    filter === "none"
       ? "every chunk passes"
-      : `${f.strategy === "jev" ? f.jevProvider || "jev" : f.llmModel || "llm"} · keep ≥ ${f.threshold} · ${WINDOW_NAMES[f.window] || f.window}`;
+      : [
+          filter === "jev" ? f.jevProvider || f.jevModel || "jev" : f.llmModel || "llm",
+          `keep ≥ ${f.threshold}`,
+          f.window ? WINDOW_NAMES[f.window] || f.window : null,
+        ]
+          .filter(Boolean)
+          .join(" · ");
   return {
-    filter: [FILTER_NAMES[f.strategy] || f.strategy, filterDetail],
+    filter: [FILTER_NAMES[filter] || filter, filterDetail],
     context: [
-      `topic ${x.includeTopic ? "on" : "off"} · prev chunk ${x.attachPrevChunk ? "on" : "off"}`,
-      x.maxGroupTokens ? `≤ ${x.maxGroupTokens} tokens / unit` : "",
+      `${x.includeTopic == null ? "" : `topic ${x.includeTopic ? "on" : "off"} · `}prev chunk ${x.attachPrevChunk ? "on" : "off"}`,
+      x.maxGroupChunks
+        ? `≤ ${x.maxGroupChunks} chunks / call`
+        : x.maxGroupTokens
+          ? `≤ ${x.maxGroupTokens} tokens / call`
+          : "",
     ],
     retrieval: [
-      RETRIEVAL_NAMES[r.strategy] || r.strategy,
-      r.strategy === "none"
+      RETRIEVAL_NAMES[retrieval] || retrieval,
+      retrieval === "none"
         ? "no prior claims shown"
-        : `top ${r.topK}${r.strategy === "hybrid_recent" ? ` + ${r.recentK} recent` : ""}`,
+        : `top ${r.topK}${retrieval === "hybrid_recent" ? ` + ${r.recentK} recent` : ""}`,
     ],
     consolidation: [
       d.model || "?",
-      `${d.grouping === "per_chunk" ? "one call per chunk" : "batched"} · ${d.promptVariant || "default"} prompt`,
+      `${d.grouping === "per_chunk" || x.maxGroupChunks === 1 ? "one call per chunk" : "batched"} · ${d.promptVariant || "default"} prompt`,
     ],
   };
 }
@@ -131,7 +150,7 @@ function pipelineMermaid(configs) {
     else if (detail.length > 1) lines.push(`${detail.length} variants`);
     return `"${lines.join("<br/>")}"`;
   };
-  const filters = new Set(list.map((c) => c.filter?.strategy));
+  const filters = new Set(list.map((c) => filterStrategy(c.filter)));
   const dropped = [...filters].some((s) => s && s !== "none");
   return [
     "flowchart LR",
@@ -505,24 +524,23 @@ async function viewDreaming(params) {
 
 /** The main control of each step (the rest sits under "Advanced"). */
 const MAIN_FIELDS = new Set([
-  "filter.strategy",
-  "context.includeTopic",
+  "filter.threshold",
+  "context.maxGroupChunks",
   "context.attachPrevChunk",
   "retrieval.strategy",
   "consolidation.model",
-  "consolidation.grouping",
 ]);
 
 const STEP_CARDS = [
   {
     step: "4a filter",
     title: "4a · Noise filter",
-    help: "Drops small talk before the expensive LLM step. None sends every chunk on.",
+    help: "Drops small talk before the expensive LLM step. Threshold 0 turns it off: every chunk goes on.",
   },
   {
     step: "4b context",
     title: "4b · Context",
-    help: "Extra context the consolidation LLM sees with each chunk.",
+    help: "How many chunks share one consolidation call, and the context they get.",
   },
   {
     step: "4c retrieval",
@@ -540,7 +558,14 @@ const SESSION_SETS = [
   { key: "min", label: "min", hint: "6 varied sessions, cheapest useful check", tags: ["min"] },
   { key: "hf-min", label: "hf-min", hint: "6 sessions from public datasets", tags: ["hf-min"] },
   { key: "hf", label: "hf", hint: "LoCoMo + LongMemEval sessions", tags: ["hf"] },
-  { key: "hand", label: "hand-written", hint: "targeted cases per step", notTag: "hf" },
+  { key: "hand", label: "hand-written", hint: "targeted cases per step", notTags: ["hf", "long"] },
+  { key: "long-min", label: "long-min", hint: "3 production-sized sessions", tags: ["long-min"] },
+  {
+    key: "long",
+    label: "long",
+    hint: "23 production-sized sessions",
+    tags: ["long"],
+  },
   { key: "all", label: "all", hint: "every session" },
   { key: "custom", label: "Custom…", hint: "pick sessions or tags" },
 ];
@@ -548,27 +573,28 @@ const SESSION_SETS = [
 /** Rough calls and tokens for one session under a config (an estimate, not a measurement). */
 function estimateSession(c, s, judge) {
   const n = s.chunks || 1;
-  const kept = c.filter.strategy === "none" ? n : Math.max(1, s.signal || 1);
-  const windowFactor = { curr: 1, prev_curr: 2, prev_curr_next: 3 }[c.filter.window] || 1;
+  const filtered = filterStrategy(c.filter) !== "none";
+  const noise = s.noise ?? n - (s.signal || 0);
+  const kept = filtered ? Math.max(1, n - noise) : n;
+  const chunkTokens = Math.max(150, Math.ceil((s.chars || 0) / 4 / n));
   const out = [];
-  if (c.filter.strategy !== "none") {
-    const calls = Math.ceil(n / (c.filter.batchSize || 8));
-    const model = c.filter.strategy === "jev" ? c.filter.jevModel : c.filter.llmModel;
+  if (filtered) {
+    const calls = Math.ceil(n / (c.filter.batchSize || 25));
     out.push({
-      model,
+      model: c.filter.jevModel,
       calls,
-      llm: c.filter.strategy === "llm",
-      input: n * 120 * windowFactor + calls * 300,
-      output: c.filter.strategy === "llm" ? n * 15 : 0,
+      llm: false,
+      input: n * (chunkTokens + 60) + calls * 300,
+      output: 0,
     });
   }
-  const consCalls = c.consolidation.grouping === "per_chunk" ? kept : 1;
-  const prior = c.retrieval.strategy === "none" ? 0 : (c.retrieval.topK || 0) * 30;
+  const consCalls = Math.ceil(kept / (c.context.maxGroupChunks || 25));
+  const prior = (c.retrieval.topK || 0) * 30;
   out.push({
     model: c.consolidation.model,
     calls: consCalls,
     llm: true,
-    input: consCalls * (1800 + prior) + kept * 150,
+    input: consCalls * (1800 + prior) + kept * chunkTokens,
     output: consCalls * 450,
   });
   if (judge)
@@ -577,7 +603,7 @@ function estimateSession(c, s, judge) {
       calls: 1,
       llm: true,
       judge: true,
-      input: 2500,
+      input: 2500 + Math.ceil((s.chars || 0) / 4),
       output: 350,
     });
   return out;
@@ -591,7 +617,7 @@ async function viewDreamForm(head, params) {
     mount($app, head, h("div", { class: "notice" }, e.message));
     return;
   }
-  const saved = local.get("dream-form-v2", {});
+  const saved = local.get("dream-form-v3", {});
   const defaults = info.defaults;
   const fields = info.fields;
   const fieldOf = Object.fromEntries(fields.map((f) => [f.path, f]));
@@ -617,7 +643,7 @@ async function viewDreamForm(head, params) {
     group: saved.group || "",
   };
   const persist = () =>
-    local.set("dream-form-v2", {
+    local.set("dream-form-v3", {
       ...state,
       sessionQuery: undefined,
       sweep: [...state.sweep],
@@ -646,7 +672,8 @@ async function viewDreamForm(head, params) {
     const set = sessionSet();
     if (set.key === "all") return info.sessions;
     if (set.tags) return info.sessions.filter((s) => set.tags.some((t) => s.tags.includes(t)));
-    if (set.notTag) return info.sessions.filter((s) => !s.tags.includes(set.notTag));
+    if (set.notTags)
+      return info.sessions.filter((s) => !set.notTags.some((t) => s.tags.includes(t)));
     if (!state.cases.size && !state.tags.size) return info.sessions;
     return info.sessions.filter(
       (s) => state.cases.has(s.id) || s.tags.some((t) => state.tags.has(t)),
@@ -674,7 +701,7 @@ async function viewDreamForm(head, params) {
     let cases = [];
     let tags = [];
     if (set.tags) tags = set.tags;
-    else if (set.notTag) cases = pickedSessions().map((s) => s.id);
+    else if (set.notTags) cases = pickedSessions().map((s) => s.id);
     else if (set.key === "custom") {
       cases = [...state.cases];
       tags = [...state.tags];
@@ -773,7 +800,6 @@ async function viewDreamForm(head, params) {
   const knownModels = () => {
     const set = new Set([
       dreamGetPath(defaults, "consolidation.model"),
-      dreamGetPath(defaults, "filter.llmModel"),
       ...info.presets.map((p) => p.overrides?.consolidation?.model).filter(Boolean),
       ...Object.keys(PRICING?.sections?.gemini || {}),
       ...multiOf("consolidation.model"),
@@ -965,13 +991,12 @@ async function viewDreamForm(head, params) {
   const openAdvanced = new Set(saved.openAdvanced || []);
   function stepCard({ step, title, help }) {
     let main;
-    if (step === "4a filter")
-      main = choice("filter.strategy", enumOpts("filter.strategy", FILTER_NAMES), "Filter");
+    if (step === "4a filter") main = advancedRow(fieldOf["filter.threshold"]);
     else if (step === "4b context")
       main = h(
         "div",
         { class: "stack tight" },
-        toggle("context.includeTopic", "Include topic", "Session topic goes with every chunk."),
+        advancedRow(fieldOf["context.maxGroupChunks"]),
         toggle("context.attachPrevChunk", "Previous chunk", "Shown read-only for context."),
       );
     else if (step === "4c retrieval")
@@ -980,20 +1005,7 @@ async function viewDreamForm(head, params) {
         enumOpts("retrieval.strategy", RETRIEVAL_NAMES),
         "Retrieval",
       );
-    else
-      main = h(
-        "div",
-        { class: "stack tight" },
-        modelControl(),
-        choice(
-          "consolidation.grouping",
-          [
-            ["batch", "Batch chunks"],
-            ["per_chunk", "One call per chunk"],
-          ],
-          "Grouping",
-        ),
-      );
+    else main = h("div", { class: "stack tight" }, modelControl());
     const advanced = fields.filter(
       (f) => f.step === step && !MAIN_FIELDS.has(f.path) && visible(f),
     );
@@ -1017,8 +1029,8 @@ async function viewDreamForm(head, params) {
               open: openAdvanced.has(step),
               ontoggle: (e) => {
                 e.target.open ? openAdvanced.add(step) : openAdvanced.delete(step);
-                local.set("dream-form-v2", {
-                  ...local.get("dream-form-v2", {}),
+                local.set("dream-form-v3", {
+                  ...local.get("dream-form-v3", {}),
                   openAdvanced: [...openAdvanced],
                 });
               },
@@ -1139,7 +1151,9 @@ async function viewDreamForm(head, params) {
         : s.key === "all"
           ? info.sessions.length
           : info.sessions.filter((x) =>
-              s.tags ? s.tags.some((t) => x.tags.includes(t)) : !x.tags.includes(s.notTag),
+              s.tags
+                ? s.tags.some((t) => x.tags.includes(t))
+                : !s.notTags?.some((t) => x.tags.includes(t)),
             ).length;
     const quick = h(
       "div",
@@ -1433,7 +1447,7 @@ async function viewDreamForm(head, params) {
         "aside",
         { class: "card pad run-settings" },
         h("h2", {}, "Run"),
-        field("Name", input("label", { type: "text", placeholder: "e.g. jev vs llm filter" })),
+        field("Name", input("label", { type: "text", placeholder: "e.g. jev vs no filter" })),
         field(
           "Repeats",
           input("runs", { type: "number", min: 1, max: 20 }),
@@ -1470,7 +1484,7 @@ async function viewDreamForm(head, params) {
             {
               class: "ghost small",
               onclick: () => {
-                local.set("dream-form-v2", {});
+                local.set("dream-form-v3", {});
                 route();
               },
             },
@@ -1982,8 +1996,8 @@ async function viewDreamRun(runId, d, params) {
       badge("dreaming", "info"),
       h("span", {}, "created ", h("b", {}, fmtDate(d.record.created_at))),
       h("span", {}, "consolidation ", h("b", {}, data.model)),
-      h("span", {}, "filter ", h("b", {}, cfg.config?.filter?.strategy || "–")),
-      h("span", {}, "retrieval ", h("b", {}, cfg.config?.retrieval?.strategy || "–")),
+      h("span", {}, "filter ", h("b", {}, filterStrategy(cfg.config?.filter))),
+      h("span", {}, "retrieval ", h("b", {}, retrievalStrategy(cfg.config?.retrieval) || "–")),
       h("span", {}, "runs ", h("b", {}, data.runs)),
       h("span", {}, "commit ", h("b", { class: "mono" }, data.gitSha)),
     ),
@@ -2183,8 +2197,8 @@ function chunkStrip(e, r) {
     { class: "dream-chunks" },
     e.chunks.map((c, i) => {
       const v = verdicts[i] || { kept: true, score: null };
-      const lost = c.signal && !v.kept;
-      const leaked = !c.signal && v.kept;
+      const lost = c.signal === true && !v.kept;
+      const leaked = c.signal === false && v.kept;
       const cls = lost ? "lost" : leaked ? "leaked" : v.kept ? "kept" : "dropped";
       return h(
         "div",
@@ -2193,7 +2207,10 @@ function chunkStrip(e, r) {
           "div",
           { class: "dream-chunk-head small" },
           h("b", {}, `#${i}`),
-          badge(c.signal ? "signal" : "noise", c.signal ? "good" : ""),
+          badge(
+            c.signal == null ? "unlabelled" : c.signal ? "signal" : "noise",
+            c.signal ? "good" : "",
+          ),
           badge(v.kept ? "kept" : "dropped", lost ? "bad" : leaked ? "warn" : v.kept ? "info" : ""),
           h(
             "span",
@@ -2278,9 +2295,16 @@ function dreamRunPane(e, r) {
     h("h3", {}, "Mutations"),
     claimList(res.mutations, (x) => [
       badge(x.action, x.action === "noop" ? "" : "warn"),
-      ` ${x.targetClaimId}${x.replacementContent ? " → " + x.replacementContent : ""}`,
+      ` ${x.targetClaimId}${replacementText(x, res.claims)}`,
     ]),
   );
+}
+
+/** Old runs store the replacement's text, newer ones the new claim's tempId. */
+function replacementText(m, claims) {
+  const text =
+    m.replacementContent || claims?.find((c) => c.tempId === m.replacementTempId)?.content;
+  return text ? ` → ${text}` : "";
 }
 
 /** Tokens per step and model for one session run, with a pipeline total row. */

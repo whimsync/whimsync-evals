@@ -228,7 +228,7 @@ By default, each episode also gets one judge call (`JUDGE_MODEL`, paced by `JUDG
 
 ## 10a. Dreaming pipeline
 
-`bun run dream` benchmarks the Stage 4 pipeline under any configuration (filter, context, retrieval, consolidation). Start with `bun run dream:list`, then e.g. `bun run dream -- --preset baseline-no-filter,jev-default,llm-filter`. The **Dreaming** page in the UI offers the same options as a form. Full guide: [dreaming.md](dreaming.md).
+`bun run dream` benchmarks the Stage 4 pipeline under any configuration (filter, context, retrieval, consolidation). Start with `bun run dream:list`, then e.g. `bun run dream -- --preset baseline-no-filter,jev-default,small-units`. The **Dreaming** page in the UI offers the same options as a form. Full guide: [dreaming.md](dreaming.md).
 
 ## 11. Troubleshooting
 

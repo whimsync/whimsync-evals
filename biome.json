@@ -9,6 +9,7 @@
       "!claims/results",
       "!claims/.cache",
       "!claims/fixtures/sessions/hf-*.json",
+      "!claims/fixtures/sessions/long-*.json",
       "!extractor/results",
       "!extractor/cases",
       "!extractor/.venv",

@@ -26,11 +26,11 @@ export const LOCOMO_LICENSE = "CC BY-NC 4.0";
 
 const WINDOW = 6;
 const MAX_TURN_CHARS = 280;
-const MAX_NOISE_CHARS = 140;
+export const MAX_NOISE_CHARS = 140;
 const PRIOR_RECENT = 8;
 const DISTRACTORS = 4;
 
-interface Turn {
+export interface Turn {
   speaker: string;
   dia_id: string;
   text: string;
@@ -38,7 +38,7 @@ interface Turn {
   blip_caption?: unknown;
 }
 
-interface LocomoSample {
+export interface LocomoSample {
   sample_id: string;
   conversation: Record<string, unknown> & { speaker_a: string; speaker_b: string };
   observation: Record<string, Record<string, [string, string | string[]][]>>;
@@ -57,7 +57,7 @@ const ID_RE = /D\d+:\d+/g;
  * are hard to score and rarely worth remembering; windows that expect one
  * are skipped so the set stays concrete.
  */
-const VAGUE_RE =
+export const VAGUE_RE =
   /\b(believes?|appreciates?|values?|feels?|felt|grateful|thankful|expresses|encourag\w*|supportive|inspir\w*|motivat\w*|cherish\w*|proud|admires?|excited|happy|glad|positive impact|empower\w*|humorous\w*|competitive|anticipation|finds|pondered|joy)\b/i;
 
 /** Keyword heuristic: LoCoMo has no claim kinds (kind accuracy is approximate). */
@@ -88,7 +88,7 @@ export function parseLocomoDate(value: unknown): Date | null {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
-function observations(sample: LocomoSample): Observation[] {
+export function observations(sample: LocomoSample): Observation[] {
   const out: Observation[] = [];
   for (const [key, bySpeaker] of Object.entries(sample.observation)) {
     const session = Number(key.match(/session_(\d+)/)?.[1]);

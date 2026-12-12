@@ -1,12 +1,15 @@
 /**
  * In-memory Step 4c retriever over a session's prior claims, mirroring the
- * production Postgres retriever: vector (cosine over embeddings), BM25
- * (Okapi, whimsync's `bm25Rank`), and recent same-source claims, fused with
- * whimsync's `reciprocalRankFusion`. Expired claims are never returned.
+ * production Postgres retriever: vector (cosine against the mean of the unit's
+ * chunk embeddings), BM25 (Okapi, whimsync's `bm25Rank` on `bm25QueryText`), each
+ * cut to top K, then fused with whimsync's `reciprocalRankFusion`, plus recent
+ * same-source claims. Expired claims are never returned.
  */
 import type { CandidateClaim, DreamingConfig } from "@whimsync/core";
 import {
+  bm25QueryText,
   bm25Rank,
+  meanPoolNormalized,
   reciprocalRankFusion,
   retrievalSignals,
 } from "@whimsync/worker/cognitive/retrieval";
@@ -36,24 +39,27 @@ export function createSessionRetriever(
   const byId = new Map(pool.map((c) => [c.id, c]));
   const signals = retrievalSignals(config.strategy);
 
-  return async (queryText: string): Promise<CandidateClaim[]> => {
+  return async (chunkTexts: string[]): Promise<CandidateClaim[]> => {
     if (!pool.length || config.topK === 0) return [];
     const lists: string[][] = [];
     if (signals.vector) {
-      const [query, ...docs] = await embed([queryText, ...pool.map((c) => c.content)]);
+      const vectors = await embed([...chunkTexts, ...pool.map((c) => c.content)]);
+      const query = meanPoolNormalized(vectors.slice(0, chunkTexts.length));
+      const docs = vectors.slice(chunkTexts.length);
       lists.push(
         pool
           .map((c, i) => ({ id: c.id, sim: cosine(query as number[], docs[i] as number[]) }))
           .sort((a, b) => b.sim - a.sim)
+          .slice(0, config.topK)
           .map((d) => d.id),
       );
     }
     if (signals.bm25) {
       lists.push(
         bm25Rank(
-          queryText,
+          bm25QueryText(chunkTexts.join("\n\n")),
           pool.map((c) => ({ id: c.id, text: c.content })),
-        ),
+        ).slice(0, config.topK),
       );
     }
     const pinned = signals.recent
