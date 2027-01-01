@@ -1,0 +1,39 @@
+whimsync = "97063be86ff377d8295c339e4bb3d6b855b738ec"
+memorybench = "c43fa5dcd48541f3f53366a891e1ed2e2ca81db8"
+
+[dataset]
+name = "beam"
+units = []
+questions_per_unit = 0 # zero selects every question
+documents_per_unit = 0 # smoke only; zero selects the full unit
+
+[retrieval]
+limit = 20
+include_expired = true
+
+[worker]
+EMBEDDING_MODEL = "gemini-embedding-2"
+DREAM_SUMMARY_ENABLED = "true"
+DREAM_SUMMARY_PROVIDER = "gemini"
+DREAM_SUMMARY_MODEL = "gemini-3.1-flash-lite"
+DREAM_CONTEXT_TARGET_TOKENS = "4000"
+DREAM_CONTEXT_MAX_GROUP_CHUNKS = "all"
+DREAM_CONTEXT_PREV_CHUNK = "false"
+DREAM_CONSOLIDATION_PROVIDER = "gemini"
+DREAM_CONSOLIDATION_MODEL = "gemini-3.1-flash-lite"
+DREAM_CONSOLIDATION_REASONING = "low"
+DREAM_CONSOLIDATION_TEMPERATURE = "0"
+DREAM_CONSOLIDATION_MAX_OUTPUT_TOKENS = "32768"
+DREAM_FILTER_THRESHOLD = "0.35"
+DREAM_FILTER_BATCH_SIZE = "25"
+JEV_MODEL = "jev-latest"
+
+[reader]
+model = "gemini-4-neon"
+prompt = "tuned"
+temperature = 0
+max_tokens = 16384
+
+[judge]
+model = "gemini-3.8-flash"
+# Original evaluator parameters unless explicitly overridden.

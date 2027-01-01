@@ -6,6 +6,7 @@
       "**",
       "!node_modules",
       "!parser",
+      "!memorybench/runs",
       "!claims/results",
       "!claims/.cache",
       "!claims/fixtures/sessions/hf-*.json",
