@@ -104,6 +104,23 @@ class Contracts(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             run.rel.adjusted(SimpleNamespace(), rows)
 
+    def test_auto_excludes_faulty_beam_rubrics(self):
+        fake_beam = object.__new__(run.Beam)
+        fake_locomo = object.__new__(run.LoCoMo)
+        sample = [
+            SimpleNamespace(qid="100K-02-abstention-1"),
+            SimpleNamespace(qid="100K-02-abstention-2"),
+            SimpleNamespace(qid="100K-17-temporal_reasoning-2"),
+        ]
+        self.assertEqual(
+            [q.qid for q in run.filter_beam_questions(fake_beam, sample)],
+            ["100K-02-abstention-2"],
+        )
+        self.assertEqual(
+            [q.qid for q in run.filter_beam_questions(fake_locomo, sample)],
+            [q.qid for q in sample],
+        )
+
     def test_invalid_config(self):
         cfg = config()
         run.validate(cfg)
