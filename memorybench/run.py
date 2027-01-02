@@ -74,6 +74,13 @@ def inputs(bench: Any, u: Any, qs: list) -> dict:
     )
 
 
+def filter_beam_questions(bench: Any, questions: list) -> list:
+    """Always drop confirmed faulty BEAM 100K rubrics before running or scoring."""
+    if isinstance(bench, Beam):
+        return [q for q in questions if q.qid not in rel.EXCLUDED]
+    return list(questions)
+
+
 def prepare(cfg: dict) -> tuple:
     pin(WS, cfg["whimsync"])
     pin(MB, cfg["memorybench"])
@@ -88,6 +95,7 @@ def prepare(cfg: dict) -> tuple:
         else Beam(dict(tier="100K", max_doc_bytes=20000, **options), official.DATA)
     )
     units, questions = bench.load()
+    questions = filter_beam_questions(bench, questions)
     by_key = {u.key: u for u in units}
     keys = d["units"] or list(by_key)
     require(
@@ -295,6 +303,9 @@ def evaluate(stage: str, root: Path, cfg: dict, bench: Any, qs: list, key: str) 
             dict(
                 summary=summary,
                 audit=audit,
+                excluded_faulty_rubrics=(
+                    sorted(rel.EXCLUDED) if isinstance(bench, Beam) else []
+                ),
                 truncated_readers=retries,
                 rows=rows,
                 manifest=digest(read(root / "manifest.json")),

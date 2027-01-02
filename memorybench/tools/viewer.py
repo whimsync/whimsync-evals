@@ -21,8 +21,13 @@ import json
 import math
 import re
 import statistics
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from reliability import EXCLUDED as BEAM_EXCLUDED
 
 # Context windows for the scale diagram (display metadata only).
 CONTEXT_WINDOWS = {
@@ -165,19 +170,82 @@ def load_baselines(
     return bars, scatter_ctx
 
 
+def load_workspace_counts(run_dir: Path) -> dict[str, dict[str, int]]:
+    """Fetch total/active memories and chunk counts per workspace from local Postgres."""
+    db_path = run_dir / "db.json"
+    if not db_path.exists():
+        return {}
+    try:
+        db_meta = read_json(db_path)
+    except (OSError, ValueError):
+        return {}
+    db_name = str(db_meta.get("name") or "")
+    if not re.fullmatch(r"[A-Za-z0-9_]+", db_name):
+        return {}
+    container = str(db_meta.get("container") or "whimsync-postgres")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", container):
+        container = "whimsync-postgres"
+    sql = (
+        "SELECT w.id, "
+        "COALESCE(cl.total, 0), COALESCE(cl.active, 0), COALESCE(ch.total, 0) "
+        "FROM workspaces w "
+        "LEFT JOIN ("
+        "SELECT workspace_id, count(*) AS total, "
+        "count(*) FILTER (WHERE status = 'active') AS active "
+        "FROM memory_claims GROUP BY workspace_id"
+        ") cl ON cl.workspace_id = w.id "
+        "LEFT JOIN ("
+        "SELECT workspace_id, count(*) AS total "
+        "FROM chunks GROUP BY workspace_id"
+        ") ch ON ch.workspace_id = w.id;"
+    )
+    cmd_base = ["sh", "-c", f'psql -U "$POSTGRES_USER" -d {db_name} -t -A -F "|" -c "{sql}"']
+    for target in dict.fromkeys([container, "whimsync-postgres"]):
+        try:
+            proc = subprocess.run(
+                ["docker", "exec", target, *cmd_base],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            counts: dict[str, dict[str, int]] = {}
+            for line in proc.stdout.splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                parts = line.split("|")
+                if len(parts) != 4:
+                    continue
+                wid, total_mem, active_mem, total_chk = parts
+                counts[wid] = {
+                    "memoriesTotal": int(total_mem),
+                    "memoriesActive": int(active_mem),
+                    "chunksTotal": int(total_chk),
+                }
+            return counts
+        except (OSError, subprocess.SubprocessError, ValueError):
+            continue
+    print(f"Warning: could not query stored workspace counts for {db_name} from Postgres.")
+    return {}
+
+
 def build_dataset_bundle(
     ds_key: str,
     run_dir: Path,
     full26: Path | None,
     cross26: Path | None,
+    title: str = "Whimsync",
 ) -> dict[str, Any]:
     summary = read_json(run_dir / "summary.json")
     meter = read_json(run_dir / "meter.json")
     results = read_json(run_dir / "results.json")
     inputs = read_json(run_dir / "inputs.json")
     manifest = read_json(run_dir / "manifest.json") if (run_dir / "manifest.json").exists() else {}
+    excluded_ids = set(BEAM_EXCLUDED) if ds_key == "100K" else set()
     exclude_path = full26 / "100K-excluded.json" if full26 and ds_key == "100K" else None
-    excluded_ids = set(read_json(exclude_path)) if exclude_path and exclude_path.exists() else set()
+    if exclude_path and exclude_path.exists():
+        excluded_ids |= set(read_json(exclude_path))
 
     reader_model = summary.get("reader") or manifest.get("policy", {}).get("reader", {}).get(
         "model", "reader"
@@ -195,8 +263,9 @@ def build_dataset_bundle(
             x = read_json(f)
             reader_calls[f.stem] = x
 
-    # Map unit metadata (sessions, doc tokens).
+    # Map unit metadata (sessions, doc tokens, workspace ID).
     unit_info: dict[str, dict[str, Any]] = {}
+    unit_ws: dict[str, str] = {}
     for u in inputs:
         docs = u.get("docs") or []
         doc_tokens = sum(approx_tokens(d.get("text", "")) for d in docs)
@@ -204,12 +273,19 @@ def build_dataset_bundle(
             sessions = len(docs)
         else:
             sessions = len({str(d.get("date", ""))[:10] for d in docs})
-        unit_info[u["key"]] = {
-            "key": u["key"],
+        uk = u["key"]
+        unit_info[uk] = {
+            "key": uk,
             "sessions": sessions,
             "docs": len(docs),
             "tokens": doc_tokens,
         }
+        ing_path = run_dir / "ingested" / f"{uk}.json"
+        if ing_path.exists():
+            wid = read_json(ing_path).get("workspaceId")
+            if wid:
+                unit_ws[uk] = str(wid)
+    ws_counts = load_workspace_counts(run_dir)
 
     # Build question rows + per-unit buckets.
     questions: list[dict[str, Any]] = []
@@ -290,6 +366,8 @@ def build_dataset_bundle(
 
         qid = sc["qid"]
         unit_key = sc["unit"]
+        if unit_key not in unit_ws and hit.get("workspaceId"):
+            unit_ws[unit_key] = str(hit["workspaceId"])
         cat = sc["qtype"]
         raw_score = float(sc["score"])
         aud_score = res_row.get("audited")
@@ -347,12 +425,16 @@ def build_dataset_bundle(
             if questions[j]["status"] != "excl"
         ]
         info = unit_info[uk]
+        stored = ws_counts.get(unit_ws.get(uk, ""), {})
         units_out.append(
             {
                 "key": uk,
                 "sessions": info["sessions"],
                 "docs": info["docs"],
                 "tokens": info["tokens"],
+                "memoriesTotal": stored.get("memoriesTotal"),
+                "memoriesActive": stored.get("memoriesActive"),
+                "chunksTotal": stored.get("chunksTotal"),
                 "n": len(q_idxs),
                 "score": statistics.mean(vals) if vals else 0.0,
                 "qIdxs": q_idxs,
@@ -369,25 +451,44 @@ def build_dataset_bundle(
     headline = float(summary.get("audited") if summary.get("audited") is not None else summary["score"])
     categories = []
     for cat, row in summary.get("categories", {}).items():
-        v_score = float(row["v4_audited"] if row.get("v4_audited") is not None else row["v4"])
+        raw_v = next(
+            (row[k] for k in ("v6_audited", "v6", "v5_audited", "v5", "v4_audited", "v4", "score") if row.get(k) is not None),
+            0.0,
+        )
+        v_score = float(raw_v)
+        cat_qs = [q for q in questions if q["cat"] == cat]
+        if row.get("total") is not None:
+            cat_total = int(row["total"])
+            cat_scored = int(row["n"])
+        elif cat_qs:
+            cat_total = len(cat_qs)
+            cat_scored = sum(q["status"] != "excl" for q in cat_qs)
+        else:
+            cat_total = int(row["n"])
+            cat_scored = int(row["n"])
         categories.append(
             {
                 "key": cat,
                 "label": pretty_cat(cat),
-                "n": int(row["n"]),
+                "n": cat_scored,
+                "total": cat_total,
                 "v4": v_score,
                 "c1": float(row.get("config1", 0)),
                 "e1": float(row.get("E1", 0)),
             }
         )
 
+    scored_total = sum(q["status"] != "excl" for q in questions)
+    all_total = sum(c["total"] for c in categories) or len(questions)
+    excl_total = max(0, all_total - scored_total)
     return {
         "key": ds_key,
         "label": "LoCoMo" if ds_key == "locomo" else "BEAM 100K",
+        "primaryLabel": title,
         "subtitle": (
-            f"{len(questions):,} questions in categories 1 to 4, over {len(units_out)} long conversations."
+            f"{scored_total:,} questions in categories 1 to 4, over {len(units_out)} long conversations."
             if ds_key == "locomo"
-            else f"{len(questions):,} questions across 10 abilities, over {len(units_out)} long conversations (audited score excludes 9 upstream-flagged items)."
+            else f"{scored_total:,} out of {all_total:,} questions across 10 abilities, over {len(units_out)} long conversations (excludes {excl_total} upstream-flagged faulty rubrics)."
         ),
         "readerModel": reader_model,
         "judgeModel": judge_model,
@@ -419,7 +520,7 @@ def build_dataset_bundle(
         },
         "overallBars": [
             {
-                "label": "Whimsync full_v4",
+                "label": title,
                 "score": headline,
                 "ctx": round(statistics.mean(tot_sent_all)) if tot_sent_all else None,
                 "primary": True,
@@ -939,9 +1040,9 @@ __DATA_SCRIPTS__
 
     const catBlocksHtml = ds.categories.map((c) => `
       <div class="chart-block">
-        <div class="chart-label">${esc(c.label)}<small>${c.n} questions</small></div>
+        <div class="chart-label">${esc(c.label)}<small>${c.n} out of ${c.total ?? c.n}</small></div>
         <div class="bars">
-          <div class="bar-row"><div class="bar-name primary">Whimsync full_v4</div><div class="bar-track"><div class="bar-fill primary" style="width:${(c.v4*100).toFixed(1)}%"></div></div><div class="bar-pct primary">${fmtPct(c.v4)}</div></div>
+          <div class="bar-row"><div class="bar-name primary">${esc(ds.primaryLabel || "Whimsync")}</div><div class="bar-track"><div class="bar-fill primary" style="width:${(c.v4*100).toFixed(1)}%"></div></div><div class="bar-pct primary">${fmtPct(c.v4)}</div></div>
           <div class="bar-row"><div class="bar-name">Config 1 (Helium)</div><div class="bar-track"><div class="bar-fill" style="width:${(c.c1*100).toFixed(1)}%"></div></div><div class="bar-pct">${fmtPct(c.c1)}</div></div>
           <div class="bar-row"><div class="bar-name">E1 (old Flash Lite)</div><div class="bar-track"><div class="bar-fill" style="width:${(c.e1*100).toFixed(1)}%"></div></div><div class="bar-pct">${fmtPct(c.e1)}</div></div>
         </div>
@@ -1144,8 +1245,22 @@ __DATA_SCRIPTS__
             ${c.similarity !== null && c.similarity !== undefined ? `<div>sim ${Number(c.similarity).toFixed(2)}</div>` : ""}
           </div>
         </div>`).join("") || `<div class="ret-summary">No raw chunks retrieved.</div>`;
+      const hasHeld =
+        unit.memoriesTotal !== null &&
+        unit.memoriesTotal !== undefined &&
+        unit.chunksTotal !== null &&
+        unit.chunksTotal !== undefined;
+      const heldText = hasHeld
+        ? ` This conversation holds ${unit.memoriesTotal.toLocaleString()} ${unit.memoriesTotal === 1 ? "memory" : "memories"}${
+            unit.memoriesActive !== null &&
+            unit.memoriesActive !== undefined &&
+            unit.memoriesActive !== unit.memoriesTotal
+              ? ` (${unit.memoriesActive.toLocaleString()} active)`
+              : ""
+          } and ${unit.chunksTotal.toLocaleString()} ${unit.chunksTotal === 1 ? "chunk" : "chunks"}.`
+        : "";
       body = `
-        <p class="ret-summary">${q.memories.length} memories and ${q.chunks.length} chunks, from one hybrid search for ${q.memories.length + q.chunks.length} results.</p>
+        <p class="ret-summary">${q.memories.length} memories and ${q.chunks.length} chunks, from one hybrid search for ${q.memories.length + q.chunks.length} results.${heldText}</p>
         <div class="ret-heading">Memories<span>${q.memories.length} · ${q.memTok.toLocaleString()} tokens</span></div>
         ${memItems}
         <div class="ret-heading" style="margin-top:28px">Chunks<span>${q.chunks.length} · ${q.chkTok.toLocaleString()} tokens</span></div>
@@ -1219,7 +1334,7 @@ def generate(
     out_dir.mkdir(parents=True, exist_ok=True)
     script_tags = []
     for ds_key, run_dir in runs:
-        bundle = build_dataset_bundle(ds_key, run_dir, full26, cross26)
+        bundle = build_dataset_bundle(ds_key, run_dir, full26, cross26, title=title)
         js_name = f"viewer-data-{ds_key}.js"
         payload = json.dumps(bundle, ensure_ascii=False, separators=(",", ":")).replace(
             "</script>", "<\\/script>"
