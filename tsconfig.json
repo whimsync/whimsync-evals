@@ -8,7 +8,11 @@
     "skipLibCheck": true,
     "noEmit": true,
     "paths": {
+      "@whimsync/ai": ["../whimsync/packages/ai/src/index.ts"],
       "@whimsync/core": ["../whimsync/packages/core/src/index.ts"],
+      "@whimsync/db": ["../whimsync/packages/db/src/index.ts"],
+      "@whimsync/retrieval": ["../whimsync/packages/retrieval/src/index.ts"],
+      "@whimsync/api/*": ["../whimsync/apps/api/src/*"],
       "@whimsync/worker/*": ["../whimsync/apps/worker/src/*"]
     }
   },

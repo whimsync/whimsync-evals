@@ -142,7 +142,48 @@ bun run dream -- --sweep filter.threshold=0,0.35 --sweep retrieval.strategy=hybr
 bun run dream -- --preset jev-default --set filter.threshold=0.5 --dry-run   # show the config only
 ```
 
-Runs whimsync's `runDreamPipeline` with an in-memory retriever over session fixtures. Each configuration (preset × sweep, then `--set`) writes one grouped results file next to the claims results, so the UI and `compare` handle it. On top of the claim metrics it reports the filter's signal recall and noise drop, retrieval target recall, `forgetAfter` accuracy, calls, tokens and cost. The Jev filter needs `TYPESAFE_API_KEY`. See [docs/dreaming.md](docs/dreaming.md).
+Runs the steps of whimsync's `runDreamPipeline`, without its ingestion summaries, with an in-memory retriever over session fixtures. Each configuration (preset × sweep, then `--set`) writes one grouped results file next to the claims results, so the UI and `compare` handle it. On top of the claim metrics it reports the filter's signal recall and noise drop, retrieval target recall, `forgetAfter` accuracy, calls, tokens and cost. The Jev filter needs `TYPESAFE_API_KEY`. See [docs/dreaming.md](docs/dreaming.md).
+
+## Memory search (`claims/search.ts`)
+
+```bash
+bun run search                      # plain and prefixed embeddings
+bun run search -- --keywords-only   # BM25 alone, no API calls
+```
+
+Runs whimsync's hybrid search (`packages/retrieval`) on a labelled corpus: paraphrased lookups, exact words and codes, and queries with no answer. The session fixtures are added as distractors. It reports recall@10, MRR, how often no-answer queries return nothing, and p50 / p95 latency without the embedding call. It compares:
+
+- **Embedding format:** plain text, the default in production, and Google's recommended prefixes, for search and for dreaming's prior-claim lookup.
+- **Ranking:** production's (`searchMemories`: similarity plus a small bonus for keyword matches), vectors alone, and reciprocal-rank fusion with the vector lists joined by distance (`rrf`, production's fallback without an embedding) or fused separately (`rrf-4-lists`).
+- **Minimum similarity:** recall against no-answer queries at each cutoff.
+
+It needs `DATABASE_URL`: a migrated whimsync database, ideally with no other data because BM25 statistics cover the whole table. The corpus is written to a temporary org, which is deleted afterwards. Results go to `claims/results/search/`.
+
+## Verify (`claims/verify.ts`)
+
+```bash
+bun run verify                      # one call per statement
+bun run verify -- --runs 3          # repeat, since answers vary a little
+bun run verify -- --model <model>   # another model than LLM_MODEL
+```
+
+Runs the judge of whimsync's `POST /v1/verify` (`apps/api/src/verify/judge.ts`: prompt, model call and quote check) on made-up records with labelled statements (`claims/fixtures/verify/cases.json`). It reports accuracy, recall and precision per verdict, latency and cost. Wrong `supported` verdicts are listed apart, because vouching for something false is the worst mistake.
+
+- Search is not included: each statement gets all records of its world. `bun run search` measures search.
+- Worlds with `"split": "test"` were never used to adjust the prompt. Keep it that way, and add new worlds to that split first.
+- Results go to `claims/results/verify/`.
+
+## End-to-end benchmarks (`memorybench/`)
+
+```bash
+memorybench/run.sh full memorybench/beam100k.toml memorybench/locomo.toml
+```
+
+Runs BEAM 100K (400 questions) and LoCoMo (1,540 questions) through Supermemory's [MemoryBench](https://github.com/supermemoryai/memorybench), which saves conversations to whimsync, searches, answers and judges. The script fetches a pinned MemoryBench version, adds a whimsync provider to it (`whimsync.patch`), and starts throwaway Postgres and Redis containers and whimsync's API and worker from `../whimsync`. The same run name continues an interrupted run.
+
+It needs Docker and `GEMINI_API_KEY`. A full run of both takes about 70 minutes and costs roughly $60. For a small trial, copy a settings file and set `max_units` and `max_questions_per_unit` under `[run.subset]`. Results go to `claims/results/memorybench/<run name>-<settings name>/`.
+
+Gemini both answers and judges, so scores are not comparable with published ones, which use other models.
 
 ## Tests
 
